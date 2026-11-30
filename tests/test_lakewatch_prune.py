@@ -264,7 +264,8 @@ def test_multi_condition_one_warning():
     with warnings.catch_warnings(record=True) as shown:
         warnings.simplefilter("always")
         out = backend.convert(SigmaCollection.from_yaml(_collection(detection)), "lakewatch")
-    pruned = [w for w in shown if issubclass(w.category, LakewatchPrunedWarning)]
+    pruned = [w for w in shown if issubclass(w.category, LakewatchPrunedWarning)
+              and "narrowed by dropped" not in str(w.message)]
     assert len(pruned) == 1
     assert "unsupported field(s) OriginalFileName, IntegrityLevel dropped" in str(pruned[0].message)
     docs = [yaml.safe_load(d) for d in out.split("\n---\n") if d.strip()]
@@ -381,3 +382,48 @@ def test_no_pruned_warning_when_conversion_raises():
         with pytest.raises(SigmaError):
             backend.convert(SigmaCollection.from_yaml(_collection(FAILS_AFTER_PRUNE)), "lakewatch")
     assert not [w for w in shown if issubclass(w.category, LakewatchPrunedWarning)]
+
+
+# --- run totals: report summary count and the end-of-run line --------------------------------
+
+PLAIN_ID = "5f1b9c8e-1111-4a2b-8c3d-000000000002"
+NARROWED_LINE = ("1 rule(s) narrowed by dropped unsupported fields "
+                 "(see \"pruned\" in conversion_report.yaml)")
+
+
+def test_report_summary_counts_pruned_rules():
+    backend = _backend(collect_errors=True)
+    _documents(backend, _collection(CERTUTIL),
+               _collection(PLAIN, title="Plain", rule_id=PLAIN_ID),
+               _collection(FAILS_AFTER_PRUNE, title="Fails", rule_id="5f1b9c8e-1111-4a2b-8c3d-000000000003"))
+    assert backend.last_report["summary"]["pruned"] == 1
+
+
+def test_end_of_run_line_output_dir(tmp_path):
+    backend = _backend(output_dir=str(tmp_path))
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        out = backend.convert(SigmaCollection.from_yaml(
+            _collection(CERTUTIL) + "\n---\n" + _collection(PLAIN, title="Plain", rule_id=PLAIN_ID)), "lakewatch")
+    assert out == f"# Wrote 2 Lakewatch rule(s) to {tmp_path}; {NARROWED_LINE}"
+    assert yaml.safe_load((tmp_path / "conversion_report.yaml").read_text())["summary"]["pruned"] == 1
+    assert not [w for w in shown if str(w.message) == NARROWED_LINE]
+
+
+def test_end_of_run_line_stdout():
+    backend = _backend()
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        backend.convert(SigmaCollection.from_yaml(_collection(CERTUTIL)), "lakewatch")
+    closing = [w for w in shown if str(w.message) == NARROWED_LINE]
+    assert len(closing) == 1
+    assert issubclass(closing[0].category, LakewatchPrunedWarning)
+
+
+def test_no_end_of_run_line_without_pruning(tmp_path):
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        _backend().convert(SigmaCollection.from_yaml(_collection(PLAIN)), "lakewatch")
+        out = _backend(output_dir=str(tmp_path)).convert(SigmaCollection.from_yaml(_collection(PLAIN)), "lakewatch")
+    assert out == f"# Wrote 1 Lakewatch rule(s) to {tmp_path}"
+    assert not [w for w in shown if "narrowed" in str(w.message)]

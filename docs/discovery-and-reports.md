@@ -39,7 +39,8 @@ summary:
 
 * Only the profiles whose `logsources` block matches the rule's logsource and routes it are
   tried. A profile is `convertible` when the rule converts without an error and with a non-empty
-  query. Otherwise it's listed in `not_convertible` with the reason.
+  query that fits the Lakewatch limit of 65536 bytes. Otherwise it's listed in `not_convertible`
+  with the reason, such as `query is <n> bytes, over the Lakewatch limit of 65536 bytes`.
 * A rule with no matching profile gets `note: no profile matches the logsource`. A correlation
   rule gets `note: correlation rules are not supported`. A base rule that a correlation rule
   references gets `note: referenced by a correlation rule`. A rule with Sigma status `deprecated`
@@ -76,6 +77,7 @@ summary:
   converted: 1
   failed: 0
   skipped: 1
+  pruned: 0
   by_logsource:
     windows/process_creation/-:
       converted: 1
@@ -112,7 +114,8 @@ rules:
 ```
 
 * **`summary`**: input rule counts (correlation rules included) and the same counts per logsource,
-  keyed `<product>/<category>/<service>` with `-` for an unset part.
+  keyed `<product>/<category>/<service>` with `-` for an unset part. `pruned` counts the rules
+  with at least one converted result that dropped unsupported fields (see `pruned` below).
 * **`rules`**: one entry per input rule, in input order. `source` is the rule's file, or `null`.
   `status` is `converted` if any result converted. Otherwise it's `skipped` (Sigma status
   `deprecated` or `unsupported`, or every query empty: the reasons are `status deprecated`,
@@ -141,6 +144,10 @@ rules:
   Every result has the key. A pruned rule is narrower than written, and the result carries the
   `LakewatchPrunedWarning` text in `warnings`. It isn't `approximate`. See
   [Pruning unsupported fields](writing-profiles.md#pruning-unsupported-fields).
+  When any rule was pruned, the run ends with one line:
+  `<n> rule(s) narrowed by dropped unsupported fields (see "pruned" in conversion_report.yaml)`.
+  With `output_dir` it is appended to the `# Wrote ...` line. Without it, it comes as a closing
+  `LakewatchPrunedWarning` on stderr, so the YAML on stdout is unchanged.
 * **`lint`**: hints that don't fail the rule. For a `lenient` field whose name matches a top-level
   column of the parser, ignoring case: `field <F> is read from <col>[<F>] by event_data any, but <Column> is a top-level column of parser <parser>; map it explicitly`.
 

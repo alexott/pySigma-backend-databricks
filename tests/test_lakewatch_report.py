@@ -185,7 +185,7 @@ def test_report_file_written(tmp_path):
     written = yaml.safe_load((tmp_path / "conversion_report.yaml").read_text())
     assert written == backend.last_report
     assert written["summary"] == {
-        "rules": 1, "converted": 1, "failed": 0, "skipped": 0,
+        "rules": 1, "converted": 1, "failed": 0, "skipped": 0, "pruned": 0,
         "by_logsource": {"windows/process_creation/-": {"converted": 1, "failed": 0, "skipped": 0}}}
     assert list(written) == ["summary", "rules"]
     assert written["rules"][0]["status"] == "converted"

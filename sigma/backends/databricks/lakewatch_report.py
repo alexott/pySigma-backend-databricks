@@ -199,18 +199,29 @@ class ConversionReport:
     def to_dict(self) -> Dict[str, Any]:
         """Return the completed report: summary first, then the rules in input order."""
         totals = {"converted": 0, "failed": 0, "skipped": 0}
+        pruned = 0
         by_logsource: Dict[str, Dict[str, int]] = {}
         for record in self._rules:
             self._settle(record)
             totals[record["status"]] += 1
+            if any(r["status"] == "converted" and r["pruned"] for r in record["results"]):
+                pruned += 1
             ls = record["logsource"]
             key = "correlation" if ls is None else (
                 f"{ls['product'] or '-'}/{ls['category'] or '-'}/{ls['service'] or '-'}")
             bucket = by_logsource.setdefault(key, {"converted": 0, "failed": 0, "skipped": 0})
             bucket[record["status"]] += 1
-        summary: Dict[str, Any] = {"rules": len(self._rules), **totals,
+        summary: Dict[str, Any] = {"rules": len(self._rules), **totals, "pruned": pruned,
                                    "by_logsource": dict(sorted(by_logsource.items()))}
         return {"summary": summary, "rules": self._rules}
+
+
+def pruned_line(count: int) -> Optional[str]:
+    """End-of-run line about rules narrowed by pruning, or None when no rule was pruned."""
+    if not count:
+        return None
+    return (f"{count} rule(s) narrowed by dropped unsupported fields "
+            "(see \"pruned\" in conversion_report.yaml)")
 
 
 def write_report(report: Dict[str, Any], directory: Path) -> None:

@@ -15,8 +15,18 @@ All notable changes to this project are documented in this file. The format is b
   `conversion_report.yaml` has a `pruned` list (every result has the key, `[]` when nothing was
   dropped), and the rule document gets a `sigma_pruned_fields` annotation, in workspace and
   content-pack output.
+- `conversion_report.yaml` has a `summary.pruned` count of the rules narrowed by pruning. When
+  it isn't zero, the run ends with a line `<n> rule(s) narrowed by dropped unsupported fields
+  (see "pruned" in conversion_report.yaml)`: appended to the `# Wrote ...` line with `output_dir`,
+  a closing `LakewatchPrunedWarning` otherwise.
 - The failure message says why a rule with an unsupported field fails: `(it is under a negation, so it can't be dropped)` or
   `(nothing is left once it's dropped)`.
+
+### Fixed
+
+- Parser discovery checks the Lakewatch query size limit (65536 bytes). A rule whose query is too
+  large is now listed as `not_convertible` with the same reason the conversion gives, instead of
+  as convertible.
 
 ### Changed
 

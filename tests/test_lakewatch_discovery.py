@@ -245,3 +245,11 @@ correlation:
 def test_discovery_does_not_require_warehouse():
     backend = DatabricksBackend()
     assert backend.discover_parsers(_rules(_rule()))
+
+
+def test_discovery_rejects_query_over_size_limit(monkeypatch):
+    monkeypatch.setattr("sigma.backends.databricks.databricks.V2_SQL_MAX_BYTES", 10)
+    (entry,) = DatabricksBackend().discover_parsers(_rules(_rule()))["rules"]
+    assert SYSMON not in entry["convertible"]
+    assert entry["not_convertible"][SYSMON].startswith("query is ")
+    assert entry["not_convertible"][SYSMON].endswith("over the Lakewatch limit of 10 bytes")

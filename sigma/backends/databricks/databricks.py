@@ -78,6 +78,7 @@ from .lakewatch_report import (
     LakewatchPrunedWarning,
     describe_fields,
     discovery_summary,
+    pruned_line,
     rule_fields,
     write_report,
 )
@@ -2055,12 +2056,12 @@ class DatabricksBackend(TextQueryBackend):
                                  state: ConversionState) -> Any:
         """Build a Lakewatch v2 batch rule document (workspace or content pack) for a Sigma query."""
         status, sql, core = self._lakewatch_body(rule, query)
-        if self._discovering:
-            return json.dumps({"status": status, "sql": sql})
         size = len(sql.encode("utf-8"))
         if size > V2_SQL_MAX_BYTES:
             raise self._parsed_error(
                 f"query is {size} bytes, over the Lakewatch limit of {V2_SQL_MAX_BYTES} bytes")
+        if self._discovering:
+            return json.dumps({"status": status, "sql": sql})
         if self.target == "content_pack":
             doc = self._content_pack_document(rule, core, index)
         else:
@@ -2271,13 +2272,17 @@ class DatabricksBackend(TextQueryBackend):
             named.append((candidate, doc))
         self._report.add_errors(self.errors[self._errors_start:])
         self.last_report = report = self._report.to_dict()
+        narrowed = pruned_line(report["summary"]["pruned"])
         if self.output_dir:
             if self.target == "content_pack":
                 summary = write_pack([doc for _, doc in named], self.output_dir,
                                      lambda doc: self._dump_lakewatch_documents([doc]))
                 write_report(report, Path(self.output_dir).expanduser())
-                return summary
-            return self._write_lakewatch_files(named, self.output_dir, report)
+            else:
+                summary = self._write_lakewatch_files(named, self.output_dir, report)
+            return f"{summary}; {narrowed}" if narrowed else summary
+        if narrowed:
+            warnings.warn(narrowed, LakewatchPrunedWarning, stacklevel=2)
         return self._dump_lakewatch_documents([doc for _, doc in named])
 
     @classmethod
