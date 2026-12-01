@@ -156,8 +156,9 @@ write your own profile (see
 
 ### Correlation rules (Lakewatch)
 
-The `lakewatch` format converts Sigma `event_count` and `value_count` correlation rules. They work
-over signals, as Lakewatch correlations do:
+The `lakewatch` format converts Sigma correlation rules of these types: `event_count`,
+`value_count`, `temporal`, `temporal_ordered`, `value_sum`, `value_avg`, `value_percentile` and
+`value_median`. They work over signals, as Lakewatch correlations do:
 
 * A *base rule* (a rule that a correlation references) is a normal Lakewatch rule that writes
   signals. When the correlation has `generate: false` (the Sigma default), the base rule gets
@@ -175,10 +176,43 @@ over signals, as Lakewatch correlations do:
   `window_start` and `window_end` span from its first to its last matching signal, which can be
   longer than `timespan`, and `event_count` and `value_count` are the largest values among the
   matching windows. The `timespan` can be given in seconds (`30s`).
+* Each type adds its own output column to the alert context. Every correlation also has its
+  group-by keys, `window_start`, `window_end` and `rules`.
+
+  | Type | Output column |
+  | --- | --- |
+  | `event_count` | `event_count` |
+  | `value_count` | `event_count`, `value_count` |
+  | `temporal` | `event_count`, `rule_count` (no `rule_count` with an extended condition) |
+  | `value_sum`, `value_avg`, `value_percentile`, `value_median` | `event_count` and the column named like the type |
+  | `temporal_ordered` | none (no count column) |
+
+* The numeric types read the value with `try_cast(<field> AS DOUBLE)`. A signal with a missing or
+  non-numeric value is dropped. `value_median` is rendered as `percentile(<field>, 0.5)`, as
+  Databricks rejects `median()` as a window function with a frame.
+* A `temporal` correlation can use an extended condition (`rule_a and rule_b`, `a or (b and c)`,
+  `not`): each rule name becomes a test on the rules seen in the window. Other types reject
+  extended conditions.
+* A `temporal_ordered` correlation matches when its rules fire in the order listed, within the
+  `timespan`, for the same group. Only the default condition (`gte <number of rules>`) is
+  supported, and extended conditions are rejected. A step at the same timestamp as the previous one
+  counts as in order, except two consecutive steps of the same rule, which must be strictly
+  ordered. Limit: with a non-consecutive repeat (`a, b, a`) and all three signals in the same
+  second, one `a` signal can fill steps 1 and 3. Cost: one window pass per step after the first.
+* A *chain* is a correlation that references another correlation. A child correlation with
+  `generate: false` is emitted suppressed, so it writes signals and opens no alerts. The parent's
+  `group-by` keys must be output columns of the child, otherwise the parent fails, naming the child
+  and the key. A parent fails when any correlation it references has no converted document, and a
+  `temporal` or `temporal_ordered` parent fails when any rule it references has none. A chained
+  `event_count` counts the child's signals (alerts), not events. The `extend_lookback` is the
+  timespan plus the schedule times the chain depth. Reference cycles fail with
+  `correlation reference cycle`.
 * A `value_count` counts the distinct values of its `field`. With a list of fields it counts the
   distinct combinations (`size(collect_set(struct(f1, f2)))`), and every field becomes a context key.
-* `lt`, `lte`, `neq` and `eq` conditions convert with a `UserWarning` (also in the report's result
-  `warnings`): a window with few signals exists around almost any signal, and the count of a
+* `lt`, `lte`, `neq` and `eq` conditions (on `event_count`, `value_count`, `temporal` and
+  `value_sum`) and extended conditions with `not` convert with a `UserWarning` (also in the report's
+  result `warnings`; it points at the caller). `value_avg`, `value_percentile` and `value_median`
+  don't warn: a window with few signals exists around almost any signal, and the count of a
   sliding window climbs one signal at a time through a burst, so `eq: 5` fires for any group with
   at least 5 signals in the timespan. Such a rule can match much more than intended.
 * Each `group-by` and value field becomes a context key of the base rule, with the characters
@@ -187,8 +221,8 @@ over signals, as Lakewatch correlations do:
   An alias adds a key from the alias name, built the same way (`src-ip` becomes `src_ip`), and the
   correlation groups by it. For a base rule, a key that clashes with a context or `select` entry
   of its own override is an error, and so are two keys that differ only in case (`User` and `user`).
-* The correlation's `extend_lookback` is the timespan plus the schedule, or `-O extend_lookback`
-  when that is larger. Its alert summary is `<title> by {keys}`. Only the `default` entry of
+* The correlation's `extend_lookback` is the timespan plus the schedule (times the chain depth), or
+  `-O extend_lookback` when that is larger. Its alert summary is `<title> by {keys}`. Only the `default` entry of
   the overrides file for the correlation id and the `lakewatch:` attribute apply, and they can change
   the summary and context. Entries scoped to a profile for that id are ignored, with a `UserWarning`
   that names them. A `select` override on a correlation is an error (this is separate from the
@@ -245,16 +279,18 @@ output:
 
 Limits:
 
-* Only `event_count` and `value_count`, and only for `target=workspace` in parsed mode
-  (`-O parsers=...`). `content_pack` and OCSF mode reject correlations.
-* A correlation can't reference another correlation.
+* Only `target=workspace` in parsed mode (`-O parsers=...`). `content_pack` and OCSF mode reject
+  correlations.
+* `temporal_ordered` supports only `gte <number of rules>`, and no extended condition.
+* A suppressed signal-only rule (a base rule or child correlation) whose correlations all failed is
+  not emitted; the report lists it as skipped with `its correlation rules failed`.
 * A `group-by` or value key can't be named like a column the correlation SQL adds (`rule`,
-  `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`, `rules`,
-  `window_rules`, `g`; in any case): the correlation fails with
+  `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`, `rule_count`, `value_sum`,
+  `value_avg`, `value_percentile`, `value_median`, `rules`, `window_rules`, `window`, `g`; in any case): the correlation fails with
   `group-by key <key> clashes with a column of the correlation SQL`.
 * A correlation fails with `no converted base rules` when none of its base rules converted. When a
   base rule converted for only some profiles, the correlation uses those, and its report result has
-  a `note` naming the missing ones.
+  a `note` naming the missing ones (a base rule with no matching profile is listed too).
 * In `content_pack` and OCSF mode, a base rule with `generate: false` is skipped, with the reason
   `referenced by a correlation rule`.
 * Known gap: the `azure_monitor_activity` profile has no `caller` field, so a group-by on `caller`
