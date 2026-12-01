@@ -420,3 +420,58 @@ def test_correlation_sql_size_checked_after_fill(monkeypatch):
     assert [d["rule_name"] for d in docs] == ["access_denied__aws_cloudtrail"]
     record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
     assert record["status"] == "failed" and "Lakewatch limit" in record["reason"]
+
+
+@pytest.mark.parametrize("catalog, table, literal", [
+    ("c'x", "FROM `c'x`.`__lakewatch`.`signals`", "rule_name IN ('c\\'x.s.access_denied__aws_cloudtrail')"),
+    ("c`x\\y", "FROM `c``x\\y`.`__lakewatch`.`signals`",
+     "rule_name IN ('c`x\\\\y.s.access_denied__aws_cloudtrail')"),
+])
+def test_catalog_is_escaped(catalog, table, literal):
+    b = DatabricksBackend(parsers="aws_cloudtrail", catalog_name=catalog, schema_name="s", warehouse_id="w",
+                          table_name="t")
+    _, corr = _docs(b, BASE + CORR)
+    sql = corr["batch"]["sql"]["query"]
+    assert table in sql
+    assert literal in sql
+
+
+def test_base_rule_failed_for_one_profile_is_noted(tmp_path):
+    schema = json.loads(json.dumps(CT_SCHEMA))
+    narrow = json.loads(json.dumps(CT_SCHEMA["parsers"]["fx_ct"]))
+    narrow["uuid"] = "u-fx2"
+    del narrow["paths"]["userIdentity.arn"]
+    del narrow["paths"]["userIdentity"]
+    schema["parsers"]["fx_ct2"] = narrow
+    b = _two_profile_backend(tmp_path, collect_errors=True)
+    (tmp_path / "schema.json").write_text(json.dumps(schema))
+    p2 = yaml.safe_load((tmp_path / "profiles" / "p_ct2.yml").read_text())
+    p2["parser"] = "fx_ct2"
+    del p2["fields"]["userIdentity.arn"]
+    (tmp_path / "profiles" / "p_ct2.yml").write_text(yaml.safe_dump(p2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        docs = _docs(b, BASE + CORR)
+    assert [d["rule_name"] for d in docs] == ["access_denied__p_ct", "denied_sweep"]
+    assert "rule_name IN ('c.s.access_denied__p_ct')" in docs[1]["batch"]["sql"]["query"]
+    corr = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert corr["status"] == "converted"
+    assert corr["results"][0]["note"] == "base rules missing for: Access Denied (p_ct2@1)"
+
+
+def test_profile_scoped_override_of_correlation_warns(tmp_path):
+    path = tmp_path / "overrides.yml"
+    path.write_text(yaml.safe_dump({"5f1b9c8e-2222-4a2b-8c3d-000000000002": {
+        "aws_cloudtrail": {"summary": "Scoped"}, "default": {"summary": "Default {rules}"}}}))
+    with pytest.warns(UserWarning, match="5f1b9c8e-2222-4a2b-8c3d-000000000002.*aws_cloudtrail"):
+        _, corr = _docs(backend(overrides=str(path)), BASE + CORR)
+    assert corr["output"]["summary"] == "Default {rules}"
+
+
+def test_rejected_correlation_id_counts_as_unknown_override(tmp_path):
+    path = tmp_path / "overrides.yml"
+    path.write_text(yaml.safe_dump({"5f1b9c8e-2222-4a2b-8c3d-000000000002": {"summary": "x"}}))
+    b = _pack_backend(tmp_path)
+    b.overrides = str(path)
+    with pytest.warns(UserWarning, match="overrides for unknown Sigma ids"):
+        b.convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")

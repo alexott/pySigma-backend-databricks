@@ -145,6 +145,11 @@ def _represent_str_block(dumper: yaml.SafeDumper, data: str):
 _LakewatchDumper.add_representer(str, _represent_str_block)
 
 
+def sql_string_literal(text: str) -> str:
+    """Quote ``text`` as a Spark SQL string literal (backslash and single quote escaped)."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 def lower_literal_text(name: str) -> str:
     """Quoted SQL literal for a plain string, case-folded at conversion time when ASCII."""
     return f"'{name.lower()}'" if name.isascii() else f"lower('{name}')"
@@ -582,8 +587,6 @@ class DatabricksBackend(TextQueryBackend):
         self._current_rule = rule
         self._current_format = output_format
         self._current_profile = None
-        if rule.id is not None:
-            self._converted_ids.add(str(rule.id).lower())
         try:
             if self.target == "content_pack":
                 raise LakewatchConversionError(
@@ -591,6 +594,8 @@ class DatabricksBackend(TextQueryBackend):
             if not self._parsed_mode(output_format):
                 raise LakewatchConversionError(
                     rule, "correlation rules need Lakewatch parsed tables (-O parsers=...), not OCSF mode")
+            if rule.id is not None:
+                self._converted_ids.add(str(rule.id).lower())
             self._parsed_setup()
             try:
                 spec = spec_from_rule(rule)
@@ -2241,9 +2246,15 @@ class DatabricksBackend(TextQueryBackend):
         Summary and context come from the overrides (file ``default`` entry of the correlation id,
         then the ``lakewatch`` attribute) or the defaults; ``select`` overrides are rejected.
         """
-        signals = f"`{(self.catalog_name or '').strip()}`.`__lakewatch`.`signals`"
-        sql = build_sql(spec, signals)
+        catalog = (self.catalog_name or "").strip().replace("`", "``")
+        sql = build_sql(spec, f"`{catalog}`.`__lakewatch`.`signals`")
         chosen = self._output_settings(rule, DEFAULT_SCOPE)
+        if self._overrides_file is not None and rule.id is not None:
+            scopes = sorted(s for s in self._overrides_file.entries.get(str(rule.id).lower(), {})
+                            if s != DEFAULT_SCOPE)
+            if scopes:
+                warnings.warn(f"overrides for correlation rule {rule.id} are not profile-specific; "
+                              f"ignored profile entries: {', '.join(scopes)}", UserWarning, stacklevel=2)
         if chosen.select is not None:
             raise self._parsed_error("select overrides are not supported for correlation rules")
         summary = chosen.summary if chosen.summary is not None else correlation_summary(spec)
@@ -2476,13 +2487,17 @@ class DatabricksBackend(TextQueryBackend):
         else:
             batch = envelope["doc"]["batch"]["sql"]
             batch["query"] = batch["query"].replace(
-                RULE_NAMES_MARKER, ", ".join(f"'{catalog}.{schema}.{n}'" for n in names))
+                RULE_NAMES_MARKER, ", ".join(sql_string_literal(f"{catalog}.{schema}.{n}") for n in names))
             size = len(batch["query"].encode("utf-8"))
             if size > V2_SQL_MAX_BYTES:
                 reason = f"query is {size} bytes, over the Lakewatch limit of {V2_SQL_MAX_BYTES} bytes"
-        if reason is None:
-            return True
         key = envelope["report_key"]
+        if reason is None:
+            missing = [f"{ref.rule.title} ({profile})" for ref in self._correlation_rules[key].rules
+                       for profile in self._report.failed_profiles(ref.rule)]
+            if missing:
+                self._report.add_note(key, f"base rules missing for: {', '.join(missing)}")
+            return True
         error = LakewatchConversionError(self._correlation_rules[key], reason)
         if not self.collect_errors:
             raise error

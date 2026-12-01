@@ -161,6 +161,17 @@ class ConversionReport:
         """Record a final (deduplicated) rule name of the result."""
         self._results[report_key]["rule_names"].append(rule_name)
 
+    def failed_profiles(self, rule: Any) -> List[Optional[str]]:
+        """Profiles of the failed results of ``rule`` (empty when the rule has no record)."""
+        position = self._index.get(id(rule))
+        if position is None:
+            return []
+        return [r["profile"] for r in self._rules[position]["results"] if r["status"] == "failed"]
+
+    def add_note(self, report_key: str, note: str) -> None:
+        """Set the ``note`` of a result."""
+        self._results[report_key]["note"] = note
+
     def fail_result(self, report_key: str, reason: str) -> None:
         """Mark the result as failed with ``reason``."""
         result = self._results[report_key]
