@@ -79,6 +79,11 @@ class CorrelationSpec:
     depth: int = 1  # chain depth: 1 when every referenced rule is a base rule
 
 
+def sql_string_literal(text: str) -> str:
+    """Quote ``text`` as a Spark SQL string literal (backslash and single quote escaped)."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 def rule_label(rule: SigmaRuleBase) -> str:
     """Label of a Sigma rule in the ``sigma_rule`` column: its name, else its id."""
     return rule.name or str(rule.id)
@@ -113,17 +118,17 @@ def build_ordered_sql(spec: CorrelationSpec, signals_table: str, rule_names: str
     not_null = "".join(f" AND {k} IS NOT NULL" for k in keys)
 
     def label(i: int) -> str:
-        return spec.refs[i].replace("'", "''")
+        return sql_string_literal(spec.refs[i])
 
     steps = [f"s1 AS (SELECT {key_list}event_time, event_time AS start FROM sig "
-             f"WHERE sigma_rule = '{label(0)}'{not_null})"]
+             f"WHERE sigma_rule = {label(0)}{not_null})"]
     for i in range(2, len(spec.refs) + 1):
         end = "INTERVAL 1 MICROSECOND PRECEDING" if spec.refs[i - 1] == spec.refs[i - 2] else "CURRENT ROW"
         steps.append(
             f"u{i} AS (SELECT {key_list}event_time, start, false AS is_new FROM s{i - 1}\n"
             f"UNION ALL\n"
             f"SELECT {key_list}event_time, NULL AS start, true AS is_new FROM sig "
-            f"WHERE sigma_rule = '{label(i - 1)}'{not_null})")
+            f"WHERE sigma_rule = {label(i - 1)}{not_null})")
         steps.append(
             f"c{i} AS (SELECT *, max(start) OVER ({partition}ORDER BY event_time "
             f"RANGE BETWEEN INTERVAL {seconds} SECONDS PRECEDING AND {end}) AS prev_start FROM u{i})")
@@ -131,9 +136,9 @@ def build_ordered_sql(spec: CorrelationSpec, signals_table: str, rule_names: str
             f"s{i} AS (SELECT {key_list}event_time, prev_start AS start FROM c{i}\n"
             f"WHERE is_new AND prev_start >= event_time - INTERVAL {seconds} SECONDS)")
     lines.append(",\n".join(steps))
-    rules = ", ".join(spec.refs).replace("'", "''")
+    rules = sql_string_literal(", ".join(spec.refs))
     select = ["max(event_time) AS time", "min(start) AS window_start", "max(event_time) AS window_end", *keys,
-              f"'{rules}' AS rules"]
+              f"{rules} AS rules"]
     lines += [f"SELECT {', '.join(select)}", f"FROM s{len(spec.refs)}"]
     if keys:
         lines.append(f"GROUP BY {', '.join(keys)}")
@@ -267,7 +272,7 @@ def condition_warning(spec: CorrelationSpec) -> Optional[str]:
 def render_extended(node, labels: Mapping[str, str]) -> Tuple[str, bool]:
     """Render an extended condition tree as SQL over ``window_rules``; also report whether it has ``NOT``."""
     if isinstance(node, SigmaRuleReference):
-        return f"array_contains(window_rules, '{labels[node.reference].replace(chr(39), chr(39) * 2)}')", False
+        return f"array_contains(window_rules, {sql_string_literal(labels[node.reference])})", False
     if isinstance(node, CorrelationConditionNOT):
         parts = [render_extended(arg, labels) for arg in node.args]
         return f"(NOT {parts[0][0]})", True
@@ -302,9 +307,10 @@ def chain_context(child: SigmaCorrelationRule, child_spec: CorrelationSpec) -> D
 
 def check_chain_keys(parent: SigmaCorrelationRule, child: SigmaCorrelationRule, child_spec: CorrelationSpec) -> None:
     """Raise ValueError when a key ``parent`` uses is not an output column of its child ``child``."""
-    columns = {name.lower() for name in correlation_context(child_spec)}
+    columns = list(correlation_context(child_spec))
+    lowered = {name.lower() for name in columns}
     for field in correlation_keys(child, only=parent).values():
-        if context_key(field).lower() not in columns:
+        if context_key(field).lower() not in lowered:
             raise ValueError(
                 f"key {field} is not an output column of correlation {child.title} "
                 f"(columns: {', '.join(sorted(columns))})")
@@ -358,9 +364,14 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     named = [("group-by key", k) for k in keys] + [(f"{kind} field key", k) for k in value_keys]
     for what, key in named:
         if key.lower() in RESERVED_COLUMNS:
+            hint = ""
+            if what != "group-by key" and any(isinstance(ref.rule, SigmaCorrelationRule) for ref in references):
+                child = next(ref.rule for ref in references if isinstance(ref.rule, SigmaCorrelationRule))
+                hint = (f"; use an alias (aliases: {{n: {{{child.name or child.title}: {key}}}}}) "
+                        "and field: n")
             raise ValueError(
                 f"{what} {key} clashes with a column of the correlation SQL "
-                f"(reserved: {', '.join(sorted(RESERVED_COLUMNS))})")
+                f"(reserved: {', '.join(sorted(RESERVED_COLUMNS))}){hint}")
     return CorrelationSpec(
         kind=kind,
         keys=keys,

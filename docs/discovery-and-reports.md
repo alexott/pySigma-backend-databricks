@@ -126,14 +126,27 @@ rules:
   starting with `signals only`. A correlation rule has a `null` logsource. It
   is `converted` when its SQL is built, and its `note` is `base rules missing for: ...` when a base
   rule converted for only some profiles. With `-s` it is `failed` with one of these reasons:
-  `correlation type <type> not supported by the lakewatch format (supported: event_count,
-  value_count)`, `correlation rules that reference other correlation rules are not supported yet`,
+  `correlation type <type> not supported by the lakewatch format (supported: ...)`,
   `group-by key <key> clashes with a column of the correlation SQL (reserved: ...)` (or
-  `value_count field key <key> ...`), `correlation rules are not supported with -O
-  target=content_pack`, `correlation rules need Lakewatch parsed tables (-O parsers=...), not OCSF
-  mode`, or `no converted base rules`. In `content_pack` and OCSF mode, a base rule with
+  `<type> field key <key> ...`, which for a chained parent adds a `use an alias` hint),
+  `key <key> is not an output column of correlation <child> (columns: ...)`,
+  `correlation reference cycle through <title>`, `no converted base rules: <titles>` (also when a
+  referenced child correlation or, for `temporal` and `temporal_ordered`, any referenced rule has
+  no converted document), `correlation rules are not supported with -O target=content_pack`,
+  `correlation rules need Lakewatch parsed tables (-O parsers=...), not OCSF mode`, or the
+  type-specific errors: `<type> needs condition.field`, `<type> takes one field, not a list`,
+  `value_percentile needs condition.percentile`,
+  `value_percentile: percentile must be between 1 and 99`,
+  `temporal_ordered does not support extended conditions`,
+  `temporal_ordered supports only the default condition (gte <n>)` and `extended conditions are
+  not supported yet` (extended conditions on a type other than `temporal`). A signal-only base
+  rule or child correlation whose correlations all failed is `skipped` with the reason `its
+  correlation rules failed`. In `content_pack` and OCSF mode, a base rule with
   `generate: false` is `skipped` with the reason `referenced by a correlation rule (content_pack)`
   or `referenced by a correlation rule (OCSF mode)`.
+  In `content_pack` discovery, a correlation rule has the note `correlation rule: converted with the
+  lakewatch format for workspace targets` and a base rule with `generate: false` the note
+  `referenced by a correlation rule (content_pack, would be skipped)`.
   A correlation takes overrides only from the `default` entry of the overrides file and the
   `lakewatch:` attribute. Entries scoped to a profile for its id are ignored, with a `UserWarning`
   that names them. A `select` override fails the correlation.

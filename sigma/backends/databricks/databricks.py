@@ -69,6 +69,7 @@ from .lakewatch_correlation import (
     duration_seconds,
     format_duration,
     spec_from_rule,
+    sql_string_literal,
 )
 from .lakewatch_maps import (
     SEVERITY_MAP,
@@ -147,11 +148,6 @@ def _represent_str_block(dumper: yaml.SafeDumper, data: str):
 
 
 _LakewatchDumper.add_representer(str, _represent_str_block)
-
-
-def sql_string_literal(text: str) -> str:
-    """Quote ``text`` as a Spark SQL string literal (backslash and single quote escaped)."""
-    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def lower_literal_text(name: str) -> str:
@@ -2520,10 +2516,10 @@ class DatabricksBackend(TextQueryBackend):
             changed = False
             for index in sorted(final):
                 envelope = documents[index]
-                if "suppress_until_time" not in final[index][1]:
-                    continue
                 key = envelope.get("report_key")
                 rule = (self._correlation_rules if "correlation" in envelope else self._base_rules).get(key)
+                if rule is None or rule._output:
+                    continue  # only signal-only (generate: false) documents are dropped
                 feeders = getattr(rule, "_backreferences", None)
                 if not feeders or any(self._base_rule_key(c) in alive for c in feeders):
                     continue

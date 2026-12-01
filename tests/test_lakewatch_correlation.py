@@ -792,8 +792,11 @@ def test_chain_key_not_output_column_fails_parent_only():
     record = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
     assert record["status"] == "failed"
     assert "key eventName is not an output column of correlation Many Failed Logins" in record["reason"]
-    child = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
-    assert child["status"] == "skipped" and child["reason"] == "its correlation rules failed"
+    assert "useridentity_arn" not in record["reason"] and "userIdentity_arn" in record["reason"]
+    # the child and, transitively, the base rules only fed the failed correlations
+    for title in ("Many Failed Logins", "Failed Login", "Successful Login"):
+        skipped = next(r for r in b.last_report["rules"] if r["title"] == title)
+        assert skipped["status"] == "skipped" and skipped["reason"] == "its correlation rules failed"
 
 
 def test_chain_override_context_clash_is_case_insensitive():
@@ -997,3 +1000,83 @@ def test_value_median_document():
     _, doc = _docs(backend(), text)
     assert doc["output"]["context"]["value_median"] == "{value_median}"
     assert "percentile(`sourceIPAddress`, 0.5) OVER g AS value_median" in doc["batch"]["sql"]["query"]
+
+
+QUOTED_NAME = FAILED_LOGIN.replace("name: failed_login", 'name: "fail\'ed\\\\x"')
+QUOTED_LABEL = "'fail\\'ed\\\\x'"  # the SQL literal of fail'ed\x
+
+
+def test_rule_label_escaped_the_same_in_case_and_filters():
+    parent = """
+---
+title: Quoted Parent
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000077
+status: test
+correlation:
+    type: temporal_ordered
+    rules:
+        - "fail'ed\\\\x"
+        - successful_login
+    group-by:
+        - userIdentity.arn
+    timespan: 1h
+"""
+    docs = _docs(backend(), QUOTED_NAME + SUCCESSFUL_LOGIN + parent)
+    sql = _by_name(docs, "quoted_parent")["batch"]["sql"]["query"]
+    assert f"THEN {QUOTED_LABEL}" in sql
+    assert f"sigma_rule = {QUOTED_LABEL}" in sql
+    assert f"{QUOTED_LABEL[:-1]}, successful_login' AS rules" in sql
+
+
+def test_render_extended_uses_sql_string_literal():
+    from sigma.correlations import SigmaRuleReference
+
+    from sigma.backends.databricks.lakewatch_correlation import render_extended
+
+    sql, _ = render_extended(SigmaRuleReference("r"), {"r": "fail'ed\\x"})
+    assert sql == f"array_contains(window_rules, {QUOTED_LABEL})"
+
+
+def test_drop_decision_follows_signal_only_not_suppression_marker(monkeypatch):
+    # A generate: true rule whose document carries suppress_until_time (e.g. through an override)
+    # still alerts, so it must not be dropped when its correlations fail.
+    original = DatabricksBackend._drop_failed_signal_only
+
+    def mark_suppressed(self, documents, final, used, base_names):
+        for _, doc in final.values():
+            doc["suppress_until_time"] = "9999-12-31T23:59:59Z"
+        return original(self, documents, final, used, base_names)
+
+    monkeypatch.setattr(DatabricksBackend, "_drop_failed_signal_only", mark_suppressed)
+    parent = BRUTE_FORCE.replace("userIdentity.arn", "eventName").replace(
+        "    type: temporal", "    type: temporal\n    generate: true")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + MANY_FAILED_LOGINS + parent), "lakewatch")
+    by_title = {r["title"]: r for r in b.last_report["rules"]}
+    assert by_title["Brute Force"]["status"] == "failed"
+    assert by_title["Many Failed Logins"]["status"] != "skipped"
+    assert by_title["Successful Login"]["status"] != "skipped"
+
+
+def test_chained_aggregate_of_child_count_column_gets_alias_hint():
+    parent = """
+---
+title: Sum Of Counts
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000088
+status: test
+correlation:
+    type: value_sum
+    rules:
+        - many_failed_logins
+    group-by:
+        - userIdentity.arn
+    timespan: 1h
+    condition:
+        field: event_count
+        gte: 10
+"""
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + MANY_FAILED_LOGINS + parent), "lakewatch")
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Sum Of Counts")
+    assert record["status"] == "failed"
+    assert "; use an alias (aliases: {n: {many_failed_logins: event_count}}) and field: n" in record["reason"]

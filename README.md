@@ -199,8 +199,9 @@ The `lakewatch` format converts Sigma correlation rules of these types: `event_c
   counts as in order, except two consecutive steps of the same rule, which must be strictly
   ordered. Limit: with a non-consecutive repeat (`a, b, a`) and all three signals in the same
   second, one `a` signal can fill steps 1 and 3. Cost: one window pass per step after the first.
-* A *chain* is a correlation that references another correlation. A child correlation with
-  `generate: false` is emitted suppressed, so it writes signals and opens no alerts. The parent's
+* A *chain* is a correlation that references another correlation. When the parent correlation has
+  `generate: false` (the default), a referenced child correlation is emitted suppressed, so it
+  writes signals and opens no alerts; with `generate: true` on the parent it alerts too. The parent's
   `group-by` keys must be output columns of the child, otherwise the parent fails, naming the child
   and the key. A parent fails when any correlation it references has no converted document, and a
   `temporal` or `temporal_ordered` parent fails when any rule it references has none. A chained
@@ -209,12 +210,13 @@ The `lakewatch` format converts Sigma correlation rules of these types: `event_c
   `correlation reference cycle`.
 * A `value_count` counts the distinct values of its `field`. With a list of fields it counts the
   distinct combinations (`size(collect_set(struct(f1, f2)))`), and every field becomes a context key.
-* `lt`, `lte`, `neq` and `eq` conditions (on `event_count`, `value_count`, `temporal` and
-  `value_sum`) and extended conditions with `not` convert with a `UserWarning` (also in the report's
-  result `warnings`; it points at the caller). `value_avg`, `value_percentile` and `value_median`
-  don't warn: a window with few signals exists around almost any signal, and the count of a
-  sliding window climbs one signal at a time through a burst, so `eq: 5` fires for any group with
-  at least 5 signals in the timespan. Such a rule can match much more than intended.
+* `event_count`, `value_count`, `temporal` and `value_sum` conditions with `lt`, `lte`, `neq` or
+  `eq`, and extended conditions with `not`, convert with a `UserWarning` (also in the report's
+  result `warnings`; it points at the caller). A window with few signals exists around almost any
+  signal, and the count of a sliding window climbs one signal at a time through a burst, so `eq: 5`
+  fires for any group with at least 5 signals in the timespan. Such a rule can match much more
+  than intended. `value_avg`, `value_percentile` and `value_median` don't warn: their values
+  don't climb with the signal count.
 * Each `group-by` and value field becomes a context key of the base rule, with the characters
   outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`) and a `_`
   prefix when it starts with a digit. The key is filled from the select column `sigma_corr_<key>`.
@@ -254,12 +256,12 @@ batch:
   sql:
     query: |-
       WITH sig AS (
-      SELECT DISTINCT event_time, regexp_extract(rule_name, '([^.]+)$', 1) AS rule, get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`, get_json_object(context, '$.eventName') AS `eventName`
+      SELECT DISTINCT event_time, regexp_extract(rule_name, '([^.]+)$', 1) AS rule, CASE rule_name WHEN 'main.sec.access_denied__aws_cloudtrail' THEN 'base' END AS sigma_rule, get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`, get_json_object(context, '$.eventName') AS `eventName`
       FROM `main`.`__lakewatch`.`signals`
       WHERE IN_TIMERANGE(event_time) AND rule_name IN ('main.sec.access_denied__aws_cloudtrail')
       ),
       w AS (
-      SELECT *, count(*) OVER g AS event_count, size(collect_set(`eventName`) OVER g) AS value_count, min(event_time) OVER g AS window_start, collect_set(rule) OVER g AS window_rules
+      SELECT *, count(*) OVER g AS event_count, size(collect_set(`eventName`) OVER g) AS value_count, min(event_time) OVER g AS window_start, collect_set(sigma_rule) OVER g AS window_rules
       FROM sig
       WHERE `userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL
       WINDOW g AS (PARTITION BY `userIdentity_arn` ORDER BY event_time RANGE BETWEEN INTERVAL 600 SECONDS PRECEDING AND CURRENT ROW)
@@ -285,9 +287,15 @@ Limits:
 * A suppressed signal-only rule (a base rule or child correlation) whose correlations all failed is
   not emitted; the report lists it as skipped with `its correlation rules failed`.
 * A `group-by` or value key can't be named like a column the correlation SQL adds (`rule`,
-  `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`, `rule_count`, `value_sum`,
-  `value_avg`, `value_percentile`, `value_median`, `rules`, `window_rules`, `window`, `g`; in any case): the correlation fails with
-  `group-by key <key> clashes with a column of the correlation SQL`.
+  `sigma_rule`, `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`,
+  `rule_count`, `value_sum`, `value_avg`, `value_percentile`, `value_median`, `rules`,
+  `window_rules`, `window`, `g`, `start`, `prev_start`, `is_new`; in any case): the correlation
+  fails with `group-by key <key> clashes with a column of the correlation SQL`.
+* So a parent can't use a child's output column such as `event_count` directly as its `field` or
+  `group-by`. Give it an alias (`aliases: {n: {<child name>: event_count}}`) and use `field: n`;
+  the error message suggests this.
+* A value key that is also a `group-by` key is read as a number (`try_cast(... AS DOUBLE)`), so
+  its values render like `5.0` and groups with a non-numeric value are dropped.
 * A correlation fails with `no converted base rules` when none of its base rules converted. When a
   base rule converted for only some profiles, the correlation uses those, and its report result has
   a `note` naming the missing ones (a base rule with no matching profile is listed too).
