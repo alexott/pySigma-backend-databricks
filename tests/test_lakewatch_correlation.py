@@ -52,7 +52,7 @@ def backend(**kwargs) -> DatabricksBackend:
 
 
 def _docs(b: DatabricksBackend, yaml_text: str) -> List[dict]:
-    """Convert with the lakewatch format; correlations are still rejected (collected) for now."""
+    """Convert with the lakewatch format and return the rule documents."""
     output = b.convert(SigmaCollection.from_yaml(yaml_text), "lakewatch")
     return [doc for doc in yaml.safe_load_all(output) if doc]
 
@@ -62,7 +62,7 @@ def _base(b: DatabricksBackend, yaml_text: str) -> dict:
 
 
 def test_base_rule_signal_only():
-    base = _base(backend(collect_errors=True), BASE + CORR)
+    base = _base(backend(), BASE + CORR)
     assert base["suppress_until_time"] == "9999-12-31T23:59:59Z"
     assert base["deduplication"] == "DEDUPLICATION_ENABLED"
     assert base["deduplication_time_window"] == "1d"
@@ -75,12 +75,12 @@ def test_base_rule_signal_only():
 
 
 def test_base_rule_dedup_window_follows_run_window():
-    base = _base(backend(collect_errors=True, schedule="1h", extend_lookback="30m"), BASE + CORR)
+    base = _base(backend(schedule="1h", extend_lookback="30m"), BASE + CORR)
     assert base["deduplication_time_window"] == "90m"
 
 
 def test_base_rule_generate_true_not_suppressed():
-    base = _base(backend(collect_errors=True), BASE + CORR_GENERATE)
+    base = _base(backend(), BASE + CORR_GENERATE)
     assert "suppress_until_time" not in base
     assert base["deduplication"] == "DEDUPLICATION_ENABLED"
     assert base["output"]["context"]["eventName"] == "{sigma_corr_eventName}"
@@ -106,7 +106,7 @@ def _with_override(context: str, select: str = "{src_ip: sourceIPAddress}") -> s
 
 
 def test_override_context_merges():
-    base = _base(backend(collect_errors=True), _with_override("{src: '{src_ip}'}") + CORR)
+    base = _base(backend(), _with_override("{src: '{src_ip}'}") + CORR)
     ctx = base["output"]["context"]
     assert {"src", "userIdentity_arn", "eventName"} <= ctx.keys()
     assert ctx["src"] == "{src_ip}"
@@ -116,7 +116,7 @@ def test_override_context_merges():
 
 def test_override_context_same_value_is_accepted():
     text = _with_override("{eventName: '{sigma_corr_eventName}'}") + CORR
-    base = _base(backend(collect_errors=True), text)
+    base = _base(backend(), text)
     assert base["output"]["context"]["eventName"] == "{sigma_corr_eventName}"
 
 
@@ -224,7 +224,199 @@ def test_overrides_file_context_clash_fails(tmp_path):
 def test_event_count_without_group_by_still_deduplicates_and_suppresses():
     corr = CORR.replace("    type: value_count", "    type: event_count").replace(
         "    group-by:\n        - userIdentity.arn\n", "").replace("        field: eventName\n", "")
-    base = _base(backend(collect_errors=True), BASE + corr)
+    base = _base(backend(), BASE + corr)
     assert base["deduplication"] == "DEDUPLICATION_ENABLED"
     assert base["suppress_until_time"] == "9999-12-31T23:59:59Z"
     assert "context" not in base["output"]
+
+
+# --- correlation documents -----------------------------------------------------------------
+
+
+def test_correlation_document():
+    base, corr = _docs(backend(), BASE + CORR)
+    sql = corr["batch"]["sql"]["query"]
+    assert "FROM `c`.`__lakewatch`.`signals`" in sql
+    assert f"rule_name IN ('c.s.{base['rule_name']}')" in sql
+    assert "HAVING count(DISTINCT eventName) >= 15" in sql
+    assert corr["rule_name"] == "denied_sweep"
+    assert corr["output"]["summary"] == "Denied Sweep by {userIdentity_arn}"
+    assert corr["output"]["context"] == {
+        "userIdentity_arn": "{userIdentity_arn}", "event_count": "{event_count}",
+        "value_count": "{value_count}", "window_start": "{window_start}",
+        "window_end": "{window_end}", "rules": "{rules}"}
+    assert corr["output"]["event_time_column"] == "time"
+    assert corr["output"]["default_context"] is False
+    assert corr["timerange"]["extend_lookback"] == "1450m"
+    assert corr["deduplication"] == "DEDUPLICATION_ENABLED"
+    assert corr["deduplication_time_window"] == "2890m"
+    assert "suppress_until_time" not in corr
+    assert corr["severity"] and corr["catalog_name"] == "c"
+    assert corr["annotations"]["sigma_id"] == "5f1b9c8e-2222-4a2b-8c3d-000000000002"
+    assert "correlation" not in corr and "sigma_id" not in corr and "sigma_id" not in base
+    assert "__SIGMA_CORRELATION_RULE_NAMES__" not in sql
+
+
+def test_correlation_document_metadata_and_order():
+    corr_text = CORR.replace("status: test", "status: stable\nlevel: high\ndescription: Many denials\n"
+                             "references:\n    - https://example.com/x\ntags:\n    - attack.t1110")
+    docs = _docs(backend(), BASE + corr_text)
+    assert [d["rule_name"] for d in docs] == ["access_denied__aws_cloudtrail", "denied_sweep"]
+    corr = docs[1]
+    assert corr["description"] == "Many denials"
+    assert corr["severity"] == "High"
+    assert corr["references"] == ["https://example.com/x"]
+    assert corr["mitre"]
+    assert "sigma_profile" not in corr["annotations"]
+
+
+def test_correlation_summary_override_attribute():
+    corr_text = CORR.replace("status: test", "status: test\nlakewatch:\n    summary: 'Sweep {userIdentity_arn}'\n"
+                             "    context: {n: '{value_count}'}")
+    _, corr = _docs(backend(), BASE + corr_text)
+    assert corr["output"]["summary"] == "Sweep {userIdentity_arn}"
+    assert corr["output"]["context"] == {"n": "{value_count}"}
+    assert corr["output"]["default_context"] is False
+
+
+def test_correlation_summary_override_file(tmp_path):
+    path = tmp_path / "overrides.yml"
+    path.write_text(yaml.safe_dump({"5f1b9c8e-2222-4a2b-8c3d-000000000002": {"summary": "File {rules}"}}))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _, corr = _docs(backend(overrides=str(path)), BASE + CORR)
+    assert corr["output"]["summary"] == "File {rules}"
+    assert not [w for w in caught if "unknown Sigma ids" in str(w.message)]
+
+
+def test_correlation_override_unknown_placeholder_fails():
+    corr_text = CORR.replace("status: test", "status: test\nlakewatch:\n    summary: 'Sweep {nope}'")
+    with pytest.raises(SigmaConversionError, match=r"placeholder \{nope\}"):
+        _docs(backend(), BASE + corr_text)
+
+
+def test_correlation_override_select_fails():
+    corr_text = CORR.replace("status: test", "status: test\nlakewatch:\n    select: {a: eventName}")
+    with pytest.raises(SigmaConversionError, match="select"):
+        _docs(backend(), BASE + corr_text)
+
+
+def test_event_count_document():
+    corr = CORR.replace("    type: value_count", "    type: event_count").replace(
+        "        field: eventName\n", "")
+    _, doc = _docs(backend(schedule="1h", extend_lookback="2h"), BASE + corr)
+    sql = doc["batch"]["sql"]["query"]
+    assert "HAVING count(*) >= 15" in sql
+    assert "value_count" not in doc["output"]["context"]
+    assert doc["timerange"]["extend_lookback"] == "2h"
+    assert doc["deduplication_time_window"] == "3h"
+
+
+CT_SCHEMA = {"parsers": {"fx_ct": {"uuid": "u-fx", "version": 1, "paths": {
+    "eventName": {"type": "STRING", "storage": "column"},
+    "eventType": {"type": "STRING", "storage": "column"},
+    "errorCode": {"type": "STRING", "storage": "column"},
+    "userIdentity": {"type": "VARIANT", "storage": "column"},
+    "userIdentity.arn": {"type": "STRING", "storage": "variant"},
+}}}}
+
+
+def _two_profile_backend(tmp_path, **kwargs) -> DatabricksBackend:
+    schema_file = tmp_path / "schema.json"
+    schema_file.write_text(json.dumps(CT_SCHEMA))
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    fields = {f: f for f in ("eventName", "errorCode", "userIdentity.arn")}
+    for pid in ("p_ct", "p_ct2"):
+        (profiles / f"{pid}.yml").write_text(yaml.safe_dump({
+            "profile": pid, "version": 1, "parser": "fx_ct", "fields": fields,
+            "logsources": [{"match": {"product": "aws", "service": "cloudtrail"},
+                            "conditions": {"eventType": "AwsApiCall"}}]}))
+    return DatabricksBackend(parsers="p_ct,p_ct2", table_map="p_ct:t1,p_ct2:t2", catalog_name="c",
+                             schema_name="s", warehouse_id="w", lakewatch_schemas=str(schema_file),
+                             lakewatch_profiles_dir=str(profiles), **kwargs)
+
+
+def test_two_profiles_and_suffix(tmp_path):
+    other = BASE.replace("000000000001", "000000000009").replace("name: base", "name: other")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        docs = _docs(_two_profile_backend(tmp_path), other + "---" + BASE + CORR)
+    names = [d["rule_name"] for d in docs]
+    assert names == ["access_denied__p_ct", "access_denied__p_ct2", "access_denied__p_ct_2",
+                     "access_denied__p_ct2_2", "denied_sweep"]
+    sql = docs[-1]["batch"]["sql"]["query"]
+    assert "rule_name IN ('c.s.access_denied__p_ct_2', 'c.s.access_denied__p_ct2_2')" in sql
+
+
+def _ocsf_backend(**kwargs) -> DatabricksBackend:
+    return DatabricksBackend(table_name="t", catalog_name="c", schema_name="s", warehouse_id="w", ocsf=True,
+                             **kwargs)
+
+
+TEMPORAL = CORR.replace("    type: value_count", "    type: temporal").replace(
+    "    condition:\n        field: eventName\n        gte: 15\n", "")
+
+
+@pytest.mark.parametrize("case", ["content_pack", "ocsf", "temporal"])
+def test_content_pack_and_ocsf_and_temporal_rejected(tmp_path, case):
+    text = BASE + (TEMPORAL if case == "temporal" else CORR)
+    message = {"content_pack": "target=content_pack", "ocsf": "OCSF mode",
+               "temporal": "correlation type temporal not supported"}[case]
+
+    def make(collect: bool) -> DatabricksBackend:
+        if case == "content_pack":
+            b = _pack_backend(tmp_path)
+            b.collect_errors = collect
+            return b
+        if case == "ocsf":
+            return _ocsf_backend(collect_errors=collect)
+        return backend(collect_errors=collect)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(SigmaConversionError, match=message):
+            make(False).convert(SigmaCollection.from_yaml(text), "lakewatch")
+        b = make(True)
+        b.convert(SigmaCollection.from_yaml(text), "lakewatch")
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert record["status"] == "failed"
+    assert message in record["reason"]
+
+
+def test_no_converted_base_rule():
+    text = BASE + CORR.replace("userIdentity.arn", "NoSuchField")
+    b = backend(collect_errors=True)
+    assert _docs(b, text) == []
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert record["status"] == "failed"
+    assert "no converted base rules" in record["reason"]
+
+
+def test_no_converted_base_rule_raises_without_collect():
+    text = BASE.replace("status: test", "status: deprecated") + CORR
+    with pytest.raises(SigmaConversionError, match="no converted base rules"):
+        backend().convert(SigmaCollection.from_yaml(text), "lakewatch")
+
+
+def test_report_statuses():
+    b = backend(collect_errors=True)
+    _docs(b, BASE + CORR)
+    records = {r["title"]: r for r in b.last_report["rules"]}
+    assert records["Access Denied"]["status"] == "converted"
+    assert records["Access Denied"]["results"][0]["rule_names"] == ["access_denied__aws_cloudtrail"]
+    corr = records["Denied Sweep"]
+    assert corr["status"] == "converted"
+    assert corr["results"][0]["rule_names"] == ["denied_sweep"]
+    assert corr["logsource"] is None
+    assert b.last_report["summary"]["by_logsource"]["correlation"]["converted"] == 1
+
+
+def test_correlation_sql_size_checked_after_fill(monkeypatch):
+    import sigma.backends.databricks.databricks as module
+    monkeypatch.setattr(module, "V2_SQL_MAX_BYTES", 700)
+    b = backend(collect_errors=True)
+    docs = _docs(b, BASE + CORR)
+    assert [d["rule_name"] for d in docs] == ["access_denied__aws_cloudtrail"]
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert record["status"] == "failed" and "Lakewatch limit" in record["reason"]

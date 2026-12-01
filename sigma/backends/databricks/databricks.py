@@ -53,7 +53,19 @@ from sigma.types import (
 
 from .field_paths import FieldPath, UnknownFieldError, resolve_schema_path, split_join_field_name
 from .json_text import json_escape_string, looks_like_json
-from .lakewatch_correlation import SUPPRESS_UNTIL, correlation_keys, duration_seconds, format_duration
+from .lakewatch_correlation import (
+    RULE_NAMES_MARKER,
+    SUPPRESS_UNTIL,
+    CorrelationSpec,
+    build_sql,
+    correlation_context,
+    correlation_keys,
+    correlation_lookback,
+    correlation_summary,
+    duration_seconds,
+    format_duration,
+    spec_from_rule,
+)
 from .lakewatch_maps import (
     SEVERITY_MAP,
     V2_DESCRIPTION_MAX_LEN,
@@ -71,7 +83,7 @@ from .lakewatch_maps import (
     truncate,
 )
 from .lakewatch_output import PLACEHOLDER_IDENTIFIER, escape_title, placeholders, unbalanced_braces
-from .lakewatch_overrides import OutputOverride, OverridesFile, parse_override, resolve_output
+from .lakewatch_overrides import DEFAULT_SCOPE, OutputOverride, OverridesFile, parse_override, resolve_output
 from .lakewatch_pack import content_resource_id, write_pack
 from .lakewatch_report import (
     ConversionReport,
@@ -469,6 +481,8 @@ class DatabricksBackend(TextQueryBackend):
         self._in_convert = False
         # True while discover_parsers() converts: queries are built but no documents.
         self._discovering = False
+        # Correlation rules converted in this run by report key (to fail them at finalization).
+        self._correlation_rules: Dict[str, SigmaCorrelationRule] = {}
 
     @staticmethod
     def _parse_target(value: Optional[str]) -> str:
@@ -508,6 +522,7 @@ class DatabricksBackend(TextQueryBackend):
                 "instead (report on stdout)", UserWarning, stacklevel=2)
             return yaml.safe_dump(self.discover_parsers(rule_collection), sort_keys=False, allow_unicode=True)
         self._converted_ids = set()
+        self._correlation_rules = {}
         self._raw_warned = False
         self._report = ConversionReport()
         self._current_report_key = None
@@ -555,13 +570,50 @@ class DatabricksBackend(TextQueryBackend):
         return queries
 
     def convert_correlation_rule(self, rule, output_format=None, method=None, callback=None):
-        """Collect correlation rules as failures under ``-s`` for lakewatch; otherwise defer to pySigma."""
-        if (output_format or self.default_format) == "lakewatch" and self.collect_errors:
+        """Convert a correlation rule into a Lakewatch rule over the signals table; others defer to pySigma.
+
+        Only workspace targets in parsed mode are supported. The SQL lists the base rules by a
+        marker that ``finalize_output_lakewatch`` replaces with their final rule names. Errors are
+        collected under ``-s`` and raised otherwise.
+        """
+        output_format = output_format or self.default_format
+        if output_format != "lakewatch":
+            return super().convert_correlation_rule(rule, output_format, method, callback)
+        self._current_rule = rule
+        self._current_format = output_format
+        self._current_profile = None
+        if rule.id is not None:
+            self._converted_ids.add(str(rule.id).lower())
+        try:
+            if self.target == "content_pack":
+                raise LakewatchConversionError(
+                    rule, "correlation rules are not supported with -O target=content_pack")
+            if not self._parsed_mode(output_format):
+                raise LakewatchConversionError(
+                    rule, "correlation rules need Lakewatch parsed tables (-O parsers=...), not OCSF mode")
+            self._parsed_setup()
+            try:
+                spec = spec_from_rule(rule)
+            except ValueError as e:
+                raise LakewatchConversionError(rule, str(e)) from None
+            status, sql, core = self._lakewatch_body(rule, "", spec)
+            doc = self._workspace_document(core)
+        except LakewatchConversionError as error:
+            if not self.collect_errors:
+                raise
             self._report.ensure_record(rule)
-            self.errors.append((rule, LakewatchConversionError(
-                rule, "correlation rules not supported by the lakewatch format")))
+            self.errors.append((rule, error))
             return []
-        return super().convert_correlation_rule(rule, output_format, method, callback)
+        key, _ = self._report.result(rule, None)
+        self._correlation_rules[key] = rule
+        base_ids = [self._base_rule_key(ref.rule) for ref in rule.rules]
+        return [json.dumps({"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
+                            "report_key": key, "correlation": {"base_ids": base_ids}})]
+
+    @staticmethod
+    def _base_rule_key(rule: Any) -> str:
+        """Key matching a base rule to its correlations: the Sigma id, else the rule name."""
+        return str(rule.id) if rule.id is not None else f"name:{rule.name}"
 
     @contextmanager
     def _recording_warnings(self, result: Dict[str, Any]) -> Iterator[None]:
@@ -1536,7 +1588,7 @@ class DatabricksBackend(TextQueryBackend):
                     "title": rule.title,
                 }
                 if isinstance(rule, SigmaCorrelationRule):
-                    entry["note"] = "correlation rules are not supported"
+                    entry["note"] = "correlation rule: converted with the lakewatch format for workspace targets"
                     entries.append(entry)
                     continue
                 ls = rule.logsource
@@ -2010,14 +2062,14 @@ class DatabricksBackend(TextQueryBackend):
         return to_v2_fidelity(self.default_fidelity or V2_FIDELITY_MAP.get(rule_status, "Development"))
 
     @staticmethod
-    def _lakewatch_documents(queries: List[str]) -> List[Tuple[str, Dict[str, Any], Optional[str]]]:
-        """(rule_name, document, report_key) of the envelopes, without deprecated, unsupported and empty rules."""
-        documents: List[Tuple[str, Dict[str, Any], Optional[str]]] = []
+    def _lakewatch_documents(queries: List[str]) -> List[Dict[str, Any]]:
+        """Return the envelopes, without deprecated, unsupported and empty rules."""
+        documents: List[Dict[str, Any]] = []
         for query in queries:
             envelope = json.loads(query)
             if envelope["status"] in ("deprecated", "unsupported") or not envelope["sql"]:
                 continue
-            documents.append((envelope["rule_name"], envelope["doc"], envelope.get("report_key")))
+            documents.append(envelope)
         return documents
 
     def _mark_skipped(self, queries: List[str]) -> None:
@@ -2067,17 +2119,22 @@ class DatabricksBackend(TextQueryBackend):
             doc = self._content_pack_document(rule, core, index)
         else:
             doc = self._workspace_document(core)
-        envelope: Dict[str, Any] = {"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc}
+        envelope: Dict[str, Any] = {"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
+                                    "sigma_id": self._base_rule_key(rule)}
         if self._current_report_key is not None:
             envelope["report_key"] = self._current_report_key
         return json.dumps(envelope)
 
-    def _lakewatch_body(self, rule: SigmaRule, query: str) -> Tuple[str, str, Dict[str, Any]]:
+    def _lakewatch_body(self, rule: Any, query: str, spec: Optional[CorrelationSpec] = None
+                        ) -> Tuple[str, str, Dict[str, Any]]:
         """Build the rule document shared by both targets: status, SQL and the target-neutral body.
 
         The body has no catalog/schema, ``schedule`` is ``{at_least_every}`` only and ``batch`` is
-        ``{sql: {query}}``; the target builders add the rest.
+        ``{sql: {query}}``; the target builders add the rest. With ``spec``, ``rule`` is a
+        correlation rule and the body is its rule over the signals table (``query`` is unused).
         """
+        if spec is not None:
+            return self._correlation_body(rule, spec)
         pack = self.target == "content_pack"
         table = "{{table.events}}" if pack else self._lakewatch_table(rule)
         rule_name_suffix = ""
@@ -2120,28 +2177,9 @@ class DatabricksBackend(TextQueryBackend):
             f"WHERE IN_TIMERANGE(time)\n"
             f"  AND ({query})"
         )
-        description = rule.description or rule.title
-        doc: Dict[str, Any] = {
-            "rule_name": to_v2_rule_name(rule.title, rule_name_suffix),
-            "description": truncate(description, V2_DESCRIPTION_MAX_LEN),
-            "severity": self._lakewatch_severity(rule),
-            "fidelity": self._lakewatch_fidelity(rule_status),
-            "category": self.default_category,
-            "objective": truncate(description, V2_OBJECTIVE_MAX_LEN),
-        }
-        references = to_v2_references(rule.references)
-        if references:
-            doc["references"] = references
-        runbook = build_v2_runbook(rule)
-        if runbook:
-            doc["runbook"] = runbook
-        annotations = build_v2_annotations(
-            rule, profile_ref, converter_version=not pack,
+        doc = self._lakewatch_metadata(
+            rule, rule_name_suffix, profile_ref, converter_version=not pack,
             pruned_fields=self._current_pruned if self._current_profile else ())
-        if annotations:
-            doc["annotations"] = annotations
-        # schedule.compute_group was removed from the v2 API (rules run on dedicated compute).
-        doc["schedule"] = {"at_least_every": self.schedule}
         if self.extend_lookback:
             doc["timerange"] = {"extend_lookback": self.extend_lookback}
         doc["batch"] = {"sql": {"query": sql}}
@@ -2151,8 +2189,7 @@ class DatabricksBackend(TextQueryBackend):
         if correlated:
             # Overlapping runs must not write the same signal twice (it would inflate the counts).
             doc["deduplication"] = "DEDUPLICATION_ENABLED"
-            doc["deduplication_time_window"] = format_duration(
-                duration_seconds(self.schedule) + duration_seconds(self.extend_lookback or "0s"))
+            doc["deduplication_time_window"] = self._run_window(self.extend_lookback)
         if correlated and not rule._output:
             # generate: false: the rule writes signals for its correlations but opens no alerts.
             doc["suppress_until_time"] = SUPPRESS_UNTIL
@@ -2166,6 +2203,74 @@ class DatabricksBackend(TextQueryBackend):
         if mitre:
             doc["mitre"] = mitre
         return rule_status, sql, doc
+
+    def _lakewatch_metadata(self, rule: Any, rule_name_suffix: str, profile_ref: Optional[str],
+                            converter_version: bool = True, pruned_fields: Sequence[str] = ()) -> Dict[str, Any]:
+        """Start a rule body: name, description, severity, fidelity, references, runbook, annotations, schedule."""
+        description = rule.description or rule.title
+        doc: Dict[str, Any] = {
+            "rule_name": to_v2_rule_name(rule.title, rule_name_suffix),
+            "description": truncate(description, V2_DESCRIPTION_MAX_LEN),
+            "severity": self._lakewatch_severity(rule),
+            "fidelity": self._lakewatch_fidelity(self._rule_status(rule)),
+            "category": self.default_category,
+            "objective": truncate(description, V2_OBJECTIVE_MAX_LEN),
+        }
+        references = to_v2_references(rule.references)
+        if references:
+            doc["references"] = references
+        runbook = build_v2_runbook(rule)
+        if runbook:
+            doc["runbook"] = runbook
+        annotations = build_v2_annotations(
+            rule, profile_ref, converter_version=converter_version, pruned_fields=pruned_fields)
+        if annotations:
+            doc["annotations"] = annotations
+        # schedule.compute_group was removed from the v2 API (rules run on dedicated compute).
+        doc["schedule"] = {"at_least_every": self.schedule}
+        return doc
+
+    def _run_window(self, extend_lookback: Optional[str]) -> str:
+        """Time covered by one run: the schedule interval plus the lookback extension."""
+        return format_duration(duration_seconds(self.schedule) + duration_seconds(extend_lookback or "0s"))
+
+    def _correlation_body(self, rule: SigmaCorrelationRule, spec: CorrelationSpec
+                          ) -> Tuple[str, str, Dict[str, Any]]:
+        """Build the body of a correlation rule: it aggregates the signals of its base rules.
+
+        Summary and context come from the overrides (file ``default`` entry of the correlation id,
+        then the ``lakewatch`` attribute) or the defaults; ``select`` overrides are rejected.
+        """
+        signals = f"`{(self.catalog_name or '').strip()}`.`__lakewatch`.`signals`"
+        sql = build_sql(spec, signals)
+        chosen = self._output_settings(rule, DEFAULT_SCOPE)
+        if chosen.select is not None:
+            raise self._parsed_error("select overrides are not supported for correlation rules")
+        summary = chosen.summary if chosen.summary is not None else correlation_summary(spec)
+        context = chosen.context if chosen.context is not None else correlation_context(spec)
+        columns = {name.lower() for name in correlation_context(spec)} | {"time"}
+        for template, what in ((summary, "summary"), *((v, "context value") for v in context.values())):
+            if unbalanced_braces(template):
+                raise self._parsed_error(f"unbalanced braces in {what} of the correlation rule")
+            for name in placeholders(template):
+                if not PLACEHOLDER_IDENTIFIER.match(name) or name.lower() not in columns:
+                    raise self._parsed_error(
+                        f"placeholder {{{name}}} is not an output column of the correlation rule "
+                        f"(columns: {', '.join(sorted(columns))})")
+        doc = self._lakewatch_metadata(rule, "", None)
+        # Signals of a base rule arrive up to one base-rule run after their event time.
+        lookback = correlation_lookback(spec, self.schedule, self.extend_lookback)
+        doc["timerange"] = {"extend_lookback": lookback}
+        doc["batch"] = {"sql": {"query": sql}}
+        # A window already reported must not be reported again by an overlapping run.
+        doc["deduplication"] = "DEDUPLICATION_ENABLED"
+        doc["deduplication_time_window"] = self._run_window(lookback)
+        doc["output"] = {"summary": summary, "context": context, "event_time_column": "time",
+                         "default_context": False}
+        mitre = build_mitre_mapping(rule)
+        if mitre:
+            doc["mitre"] = mitre
+        return self._rule_status(rule), sql, doc
 
     @staticmethod
     def _correlation_titles(rule: SigmaRule) -> str:
@@ -2313,7 +2418,12 @@ class DatabricksBackend(TextQueryBackend):
         used = {"conversion_report"} if self.output_dir and self.target != "content_pack" else set()
         resource_ids: Dict[str, str] = {}
         named: List[Tuple[str, Dict[str, Any]]] = []
-        for name, doc, report_key in documents:
+        # Final names per base rule; base rules come before their correlations (pySigma sorts them).
+        base_names: Dict[str, List[str]] = {}
+        for envelope in documents:
+            name, doc, report_key = envelope["rule_name"], envelope["doc"], envelope.get("report_key")
+            if "correlation" in envelope and not self._fill_rule_names(envelope, base_names):
+                continue
             candidate = name
             count = 1
             while candidate in used:
@@ -2334,6 +2444,8 @@ class DatabricksBackend(TextQueryBackend):
                 doc["rule"]["rule_name"] = candidate
             else:
                 doc["rule_name"] = candidate
+            if envelope.get("sigma_id") is not None:
+                base_names.setdefault(envelope["sigma_id"], []).append(candidate)
             named.append((candidate, doc))
         self._report.add_errors(self.errors[self._errors_start:])
         self.last_report = report = self._report.to_dict()
@@ -2349,6 +2461,34 @@ class DatabricksBackend(TextQueryBackend):
         if narrowed:
             warnings.warn(narrowed, LakewatchPrunedWarning, stacklevel=2)
         return self._dump_lakewatch_documents([doc for _, doc in named])
+
+    def _fill_rule_names(self, envelope: Dict[str, Any], base_names: Mapping[str, List[str]]) -> bool:
+        """Put the final base rule names into a correlation's SQL; False when the correlation fails.
+
+        It fails when none of its base rules has a document or the final SQL is too large:
+        collected under ``-s`` (the document is dropped), raised otherwise.
+        """
+        names = [n for base_id in envelope["correlation"]["base_ids"] for n in base_names.get(base_id, [])]
+        catalog, schema = (self.catalog_name or "").strip(), (self.schema_name or "").strip()
+        reason: Optional[str] = None
+        if not names:
+            reason = "no converted base rules"
+        else:
+            batch = envelope["doc"]["batch"]["sql"]
+            batch["query"] = batch["query"].replace(
+                RULE_NAMES_MARKER, ", ".join(f"'{catalog}.{schema}.{n}'" for n in names))
+            size = len(batch["query"].encode("utf-8"))
+            if size > V2_SQL_MAX_BYTES:
+                reason = f"query is {size} bytes, over the Lakewatch limit of {V2_SQL_MAX_BYTES} bytes"
+        if reason is None:
+            return True
+        key = envelope["report_key"]
+        error = LakewatchConversionError(self._correlation_rules[key], reason)
+        if not self.collect_errors:
+            raise error
+        self._report.fail_result(key, str(error))
+        self.errors.append((self._correlation_rules[key], error))
+        return False
 
     @classmethod
     def _write_lakewatch_files(cls, documents: List[Tuple[str, Dict[str, Any]]], output_dir: str,

@@ -101,7 +101,7 @@ correlation:
 """
     report = DatabricksBackend().discover_parsers(_rules(base, corr))
     entry = next(e for e in report["rules"] if e["title"] == "Corr")
-    assert entry["note"] == "correlation rules are not supported"
+    assert entry["note"] == "correlation rule: converted with the lakewatch format for workspace targets"
     assert "convertible" not in entry
 
 

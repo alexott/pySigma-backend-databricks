@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 from sigma.collection import SigmaCollection
+from sigma.exceptions import SigmaConversionError
 
 from sigma.backends.databricks import DatabricksBackend
 from sigma.backends.databricks.lakewatch_report import (
@@ -251,13 +252,15 @@ correlation:
     condition:
         gte: 3
 """
+    text = text.replace("type: event_count", "type: temporal").replace("    condition:\n        gte: 3\n", "")
     backend = _backend(SYSMON, collect_errors=True)
     _convert_lw(backend, text)
     report = backend.last_report
     assert report["summary"]["rules"] == 2
     corr = next(r for r in report["rules"] if r["title"] == "Corr")
     assert corr["status"] == "failed"
-    assert corr["reason"] == "correlation rules not supported by the lakewatch format (rule 'Corr')"
+    assert corr["reason"] == ("correlation type temporal not supported by the lakewatch format "
+                              "(supported: event_count, value_count) (rule 'Corr')")
     assert corr["logsource"] is None
     assert corr["results"] == []
     assert report["summary"]["by_logsource"]["correlation"]["failed"] == 1
@@ -390,8 +393,8 @@ def test_last_report_is_none_after_aborted_run():
     backend = _backend(SYSMON)
     _convert_lw(backend, SYSMON_RULE)
     assert backend.last_report is not None
-    with pytest.raises(NotImplementedError):
-        _convert_lw(backend, CORR_TEXT)
+    with pytest.raises(SigmaConversionError, match="correlation type temporal"):
+        _convert_lw(backend, CORR_TEXT.replace("type: event_count", "type: temporal"))
     assert backend.last_report is None
 
 

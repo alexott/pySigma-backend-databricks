@@ -161,6 +161,12 @@ class ConversionReport:
         """Record a final (deduplicated) rule name of the result."""
         self._results[report_key]["rule_names"].append(rule_name)
 
+    def fail_result(self, report_key: str, reason: str) -> None:
+        """Mark the result as failed with ``reason``."""
+        result = self._results[report_key]
+        result["status"] = "failed"
+        result["reason"] = reason
+
     def mark_skipped(self, report_key: str, reason: str) -> None:
         """Mark the result as skipped (the caller does so only when all its envelopes were skipped)."""
         result = self._results[report_key]
