@@ -465,10 +465,7 @@ def test_value_median_sql():
 def test_spec_percentile_errors(percentile, message):
     cond = "gt: 5" + (f"\n    percentile: {percentile}" if percentile is not None else "")
     text = _corr("C", rtype="value_percentile", field="bytes", cond=cond)
-    try:
-        corr = _load(BASE, text)[1]
-    except Exception as e:  # pySigma may reject it first
-        pytest.skip(f"pySigma rejects: {e}")
+    corr = _load(BASE, text)[1]  # pySigma loads all of these; spec_from_rule rejects them
     with pytest.raises(ValueError, match=message):
         spec_from_rule(corr)
 
@@ -574,3 +571,20 @@ def test_spec_ordered_default():
                                                     field=None))[2])
     assert (spec.kind, spec.refs, spec.keys, spec.seconds) == (
         "temporal_ordered", ("base", "other"), ("userIdentity_arn",), 600)
+
+
+def test_keys_alias_in_list_field():
+    rules = _load(BASE, _corr("C", extra=ALIAS, field="[src, eventName]"))
+    assert correlation_keys(rules[0]) == {
+        "userIdentity_arn": "userIdentity.arn", "src": "sourceIPAddress", "sourceIPAddress": "sourceIPAddress",
+        "eventName": "eventName"}
+
+
+@pytest.mark.parametrize("rtype, cond", [
+    ("value_percentile", "lt: 5\n    percentile: 90"),
+    ("value_median", "lt: 5"),
+])
+def test_percentile_median_lt_has_no_warning(rtype, cond):
+    spec = spec_from_rule(_load(BASE, _corr("C", rtype=rtype, field="bytes", cond=cond))[1])
+    assert spec.op == "<"
+    assert condition_warning(spec) is None

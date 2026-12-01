@@ -412,7 +412,7 @@ def test_correlation_sql_size_checked_after_fill(monkeypatch):
     monkeypatch.setattr(module, "V2_SQL_MAX_BYTES", 700)
     b = backend(collect_errors=True)
     docs = _docs(b, BASE + CORR)
-    assert [d["rule_name"] for d in docs] == ["access_denied__aws_cloudtrail"]
+    assert docs == []  # the signal-only base rule goes with its failed correlation
     record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
     assert record["status"] == "failed" and "Lakewatch limit" in record["reason"]
 
@@ -793,7 +793,7 @@ def test_chain_key_not_output_column_fails_parent_only():
     assert record["status"] == "failed"
     assert "key eventName is not an output column of correlation Many Failed Logins" in record["reason"]
     child = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
-    assert child["status"] == "converted"
+    assert child["status"] == "skipped" and child["reason"] == "its correlation rules failed"
 
 
 def test_chain_override_context_clash_is_case_insensitive():
@@ -936,3 +936,64 @@ def test_ordered_over_unconverted_base_rule_fails():
         "- many_failed_logins", "- failed_login").replace("type: temporal", "type: temporal_ordered")), "lakewatch")
     parent = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
     assert parent["status"] == "failed" and "no converted base rules: Successful Login" in parent["reason"]
+
+
+# --- C1 cleanup ---------------------------------------------------------------------------------
+
+
+def test_rejected_correlation_drops_signal_only_base():
+    text = BASE + CORR.replace("userIdentity.arn", "time")
+    b = backend(collect_errors=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        docs = _docs(b, text)
+    assert docs == []
+    base = next(r for r in b.last_report["rules"] if r["title"] == "Access Denied")
+    assert base["status"] == "skipped"
+    assert base["reason"] == "its correlation rules failed"
+
+
+def test_signal_only_base_kept_when_a_correlation_converts():
+    text = BASE + CORR + CORR.replace("userIdentity.arn", "time").replace("000000000002", "000000000003").replace(
+        "Denied Sweep", "Bad Sweep")
+    docs = _docs(backend(collect_errors=True), text)
+    assert [d["rule_name"] for d in docs] == ["access_denied__aws_cloudtrail", "denied_sweep"]
+
+
+def test_base_rule_with_no_profile_is_noted():
+    other = BASE.replace("000000000001", "000000000009").replace("name: base", "name: other").replace(
+        "Access Denied", "Other Denied").replace("product: aws\n    service: cloudtrail", "product: nowhere")
+    text = BASE + "---" + other + CORR.replace("        - base\n", "        - base\n        - other\n").replace(
+        "type: value_count", "type: event_count").replace("        field: eventName\n", "")
+    b = backend(collect_errors=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        docs = _docs(b, text)
+    assert any(d["rule_name"] == "denied_sweep" for d in docs)
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert "Other Denied (no profile matches)" in record["results"][0]["note"]
+
+
+def test_discovery_content_pack_signal_only_base(tmp_path):
+    b = _pack_backend(tmp_path)
+    report = b.discover_parsers(SigmaCollection.from_yaml(BASE + CORR))
+    base = next(e for e in report["rules"] if e["title"] == "Access Denied")
+    assert base["note"] == "referenced by a correlation rule (content_pack, would be skipped)"
+    assert base["not_convertible"] == {}
+
+
+def test_keyless_event_count_lt_warns():
+    text = BASE + CORR.replace("type: value_count", "type: event_count").replace(
+        "    group-by:\n        - userIdentity.arn\n", "").replace("        field: eventName\n", "").replace(
+        "gte: 15", "lt: 3")
+    _, (_, corr), caught = _convert_recording(text)
+    assert "PARTITION BY" not in corr["batch"]["sql"]["query"]
+    assert any("sliding window" in m for m in caught)
+
+
+def test_value_median_document():
+    text = BASE + CORR.replace("type: value_count", "type: value_median").replace(
+        "field: eventName", "field: sourceIPAddress")
+    _, doc = _docs(backend(), text)
+    assert doc["output"]["context"]["value_median"] == "{value_median}"
+    assert "percentile(`sourceIPAddress`, 0.5) OVER g AS value_median" in doc["batch"]["sql"]["query"]
