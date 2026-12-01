@@ -4,6 +4,14 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
+from sigma.correlations import (
+    SigmaCorrelationConditionOperator,
+    SigmaCorrelationRule,
+    SigmaCorrelationType,
+    SigmaRuleReference,
+)
+from sigma.rule import SigmaRule
+
 from sigma.backends.databricks.lakewatch_output import escape_title
 
 # Placeholder replaced at deploy time with the quoted names of the underlying signal rules.
@@ -115,3 +123,78 @@ def correlation_context(spec: CorrelationSpec) -> Dict[str, str]:
         names.append("value_count")
     names += ["window_start", "window_end", "rules"]
     return {name: f"{{{name}}}" for name in names}
+
+
+_OPS = {
+    SigmaCorrelationConditionOperator.GT: ">",
+    SigmaCorrelationConditionOperator.GTE: ">=",
+    SigmaCorrelationConditionOperator.LT: "<",
+    SigmaCorrelationConditionOperator.LTE: "<=",
+    SigmaCorrelationConditionOperator.EQ: "=",
+}
+
+
+def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
+    """Reduce a pySigma correlation rule to a spec, raising ValueError for unsupported ones."""
+    if rule.type not in (SigmaCorrelationType.EVENT_COUNT, SigmaCorrelationType.VALUE_COUNT):
+        raise ValueError(
+            f"correlation type {rule.type.name.lower()} not supported by the lakewatch format "
+            "(supported: event_count, value_count)"
+        )
+    if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in rule.rules):
+        raise ValueError("correlation rules that reference other correlation rules are not supported yet")
+    if rule.timespan.seconds < 60:
+        raise ValueError(f"timespan {rule.timespan.spec} is shorter than one minute")
+    condition = rule.condition
+    is_value = rule.type == SigmaCorrelationType.VALUE_COUNT
+    return CorrelationSpec(
+        kind="value_count" if is_value else "event_count",
+        keys=tuple(context_key(f) for f in rule.group_by or []),
+        value_key=context_key(condition.fieldref) if is_value and condition.fieldref else None,
+        op=_OPS[condition.op],
+        threshold=condition.count,
+        seconds=rule.timespan.seconds,
+        title=rule.title,
+    )
+
+
+def _refers_to(ref: SigmaRuleReference, rule: SigmaRule) -> bool:
+    """Whether an alias mapping reference resolves to ``rule`` (also true for deep copies)."""
+    target = getattr(ref, "rule", None)  # alias mapping references are not resolved by pySigma
+    if target is rule:
+        return True
+    if target is not None and target.id is not None and rule.id is not None and target.id == rule.id:
+        return True
+    return ref.reference == (str(rule.id) if rule.id is not None else None) or (
+        rule.name is not None and ref.reference == rule.name
+    )
+
+
+def correlation_keys(rule: SigmaRule) -> Dict[str, str]:
+    """Map each context key used by correlations over ``rule`` to the Sigma field of this rule."""
+    keys: Dict[str, str] = {}
+
+    def add(key: str, field: str) -> None:
+        if keys.setdefault(key, field) != field:
+            raise ValueError(f"context key {key} is used for fields {keys[key]} and {field}")
+
+    seen = set()
+    for corr in getattr(rule, "_backreferences", []):
+        if id(corr) in seen:
+            continue
+        seen.add(id(corr))
+        names = list(corr.group_by or [])
+        fieldref = getattr(corr.condition, "fieldref", None) if corr.condition else None
+        if fieldref:
+            names.append(fieldref)
+        aliases = corr.aliases.aliases if corr.aliases else {}
+        for name in names:
+            if name in aliases:
+                field = next((f for ref, f in aliases[name].mapping.items() if _refers_to(ref, rule)), None)
+                if field is None:
+                    raise ValueError(f"alias {name} of correlation {corr.title} has no field for rule {rule.title}")
+                add(name, field)
+                add(context_key(field), field)
+            else:
+                add(context_key(name), name)
+    return keys
