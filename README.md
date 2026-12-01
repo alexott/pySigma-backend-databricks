@@ -154,6 +154,93 @@ for the profile ids, the logsources they match, and their limitations. To suppor
 write your own profile (see
 [Writing profiles](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/writing-profiles.md)).
 
+### Correlation rules (Lakewatch)
+
+The `lakewatch` format converts Sigma `event_count` and `value_count` correlation rules. They work
+over signals, as Lakewatch correlations do:
+
+* A *base rule* (a rule that a correlation references) is a normal Lakewatch rule that writes
+  signals. When the correlation has `generate: false` (the Sigma default), the base rule gets
+  `suppress_until_time: "9999-12-31T23:59:59Z"`: it writes signals and opens no alerts. With
+  `generate: true` it also alerts. Every referenced base rule gets
+  `deduplication: DEDUPLICATION_ENABLED` and a `deduplication_time_window` equal to its run window
+  (`schedule` plus `extend_lookback`), so overlapping runs don't write a signal twice.
+* The *correlation rule* reads `` `<catalog>`.`__lakewatch`.`signals` `` for the rules of its base
+  rules (one per converted profile). It groups with a tumbling `window(event_time, <timespan>)`,
+  and the threshold is a `HAVING` clause.
+* Each `group-by` and value field becomes a context key of the base rule, with the characters
+  outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`). The key is
+  filled from the select column `sigma_corr_<key>`. An alias adds a key with the alias name, and the
+  correlation groups by it. A key that clashes with a context or `select` entry of an override is an
+  error.
+* The correlation's `extend_lookback` is the timespan plus the schedule, or `-O extend_lookback`
+  when that is larger. Its alert summary is `<title> by {keys}`. The `default` entry of the
+  overrides file for the correlation id and the `lakewatch:` attribute can change the summary and
+  context. A `select` override is an error.
+
+Converted from a `value_count` correlation with `-O parsers=aws_cloudtrail` (trimmed):
+
+```yaml
+rule_name: access_denied__aws_cloudtrail     # base rule
+batch:
+  sql:
+    query: |-
+      SELECT *, ..., try_variant_get(userIdentity, '$.arn', 'string') AS `sigma_corr_userIdentity_arn`,
+             eventName AS `sigma_corr_eventName`
+      FROM main.sec.aws_cloudtrail
+      WHERE IN_TIMERANGE(time) AND (lower(errorCode) = 'accessdenied')
+deduplication: DEDUPLICATION_ENABLED
+deduplication_time_window: 1d
+suppress_until_time: '9999-12-31T23:59:59Z'
+output:
+  context:
+    userIdentity_arn: '{sigma_corr_userIdentity_arn}'
+    eventName: '{sigma_corr_eventName}'
+---
+rule_name: access_denied_sweep               # correlation rule
+timerange:
+  extend_lookback: 1450m
+batch:
+  sql:
+    query: |-
+      WITH sig AS (
+      SELECT DISTINCT event_time, regexp_extract(rule_name, '([^.]+)$', 1) AS rule,
+             get_json_object(context, '$.userIdentity_arn') AS userIdentity_arn,
+             get_json_object(context, '$.eventName') AS eventName
+      FROM `main`.`__lakewatch`.`signals`
+      WHERE IN_TIMERANGE(event_time) AND rule_name IN ('main.sec.access_denied__aws_cloudtrail')
+      )
+      SELECT max(event_time) AS time, window.start AS window_start, window.end AS window_end,
+             userIdentity_arn, count(DISTINCT eventName) AS value_count, count(*) AS event_count, ...
+      FROM sig
+      WHERE userIdentity_arn IS NOT NULL AND eventName IS NOT NULL
+      GROUP BY window(event_time, '10 minutes'), userIdentity_arn
+      HAVING count(DISTINCT eventName) >= 15
+deduplication: DEDUPLICATION_ENABLED
+deduplication_time_window: 2890m
+output:
+  summary: Access Denied Sweep by {userIdentity_arn}
+  default_context: false
+  event_time_column: time
+```
+
+Limits:
+
+* Only `event_count` and `value_count`, and only for `target=workspace` in parsed mode
+  (`-O parsers=...`). `content_pack` and OCSF mode reject correlations.
+* A correlation can't reference another correlation, and the timespan must be at least 1 minute.
+* Windows are tumbling, so a burst that spans a window boundary can be missed.
+* A correlation fails with `no converted base rules` when none of its base rules converted. When a
+  base rule converted for only some profiles, the correlation uses those, and its report result has
+  a `note` naming the missing ones.
+* In `content_pack` and OCSF mode, a base rule with `generate: false` is skipped, with the reason
+  `referenced by a correlation rule`.
+* Known gap: the `azure_monitor_activity` profile has no `caller` field, so a group-by on `caller`
+  fails.
+
+See [Conversion report](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/discovery-and-reports.md#conversion-report)
+for how base rules and correlations show up in the report.
+
 ## Deploying rules
 
 To deploy the converted workspace rules, use one of the options below. Content-pack output isn't

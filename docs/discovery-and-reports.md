@@ -42,8 +42,9 @@ summary:
   query that fits the Lakewatch limit of 65536 bytes. Otherwise it's listed in `not_convertible`
   with the reason, such as `query is <n> bytes, over the Lakewatch limit of 65536 bytes`.
 * A rule with no matching profile gets `note: no profile matches the logsource`. A correlation
-  rule gets `note: correlation rules are not supported`. A base rule that a correlation rule
-  references is tried against the profiles like any other rule. A rule with Sigma status `deprecated`
+  rule gets `note: correlation rule: converted with the lakewatch format for workspace targets`
+  and no profile list. A base rule that a correlation rule references is tried against the
+  profiles like any other rule. A rule with Sigma status `deprecated`
   or `unsupported` gets `note: status <status> (would be skipped)`: its lists still show, but it
   counts toward neither `convertible_rules` nor `suggested_option`.
 * `summary.convertible_rules` counts the rules per profile. `failure_reasons` has the most
@@ -122,9 +123,16 @@ rules:
   `status unsupported` and `empty query`), or else `failed` with the error text as `reason`. A
   base rule that a correlation rule references is converted into a rule that writes signals; when
   the correlation has `generate: false` it is suppressed (no alerts) and its result has a `note`
-  starting with `signals only`. A correlation rule (with `-s`) is reported as
-  `failed` with the reason `correlation rules not supported by the lakewatch format (rule '<title>')`
-  and a `null` logsource.
+  starting with `signals only`. A correlation rule has a `null` logsource. It
+  is `converted` when its SQL is built, and its `note` is `base rules missing for: ...` when a base
+  rule converted for only some profiles. With `-s` it is `failed` with one of these reasons:
+  `correlation type <type> not supported by the lakewatch format (supported: event_count,
+  value_count)`, `correlation rules that reference other correlation rules are not supported yet`,
+  `timespan <spec> is shorter than one minute`, `correlation rules are not supported with -O
+  target=content_pack`, `correlation rules need Lakewatch parsed tables (-O parsers=...), not OCSF
+  mode`, or `no converted base rules`. In `content_pack` and OCSF mode, a base rule with
+  `generate: false` is `skipped` with the reason `referenced by a correlation rule (content_pack)`
+  or `referenced by a correlation rule (OCSF mode)`.
 * **`results`**: one per selected profile, in conversion order (`profile` is `null` in OCSF mode).
   `rule_names` are the final names after de-duplication.
 * **`fields`**: for each field of the rule's detection items, in first-use order, the profile

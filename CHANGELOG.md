@@ -7,6 +7,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **Correlation rules in the `lakewatch` format.** `event_count` and `value_count` correlations
+  convert to a Lakewatch rule over `` `<catalog>`.`__lakewatch`.`signals` `` with a tumbling
+  `window(...)` and a `HAVING` threshold. This is for `target=workspace` in parsed mode
+  (`-O parsers=...`). Chains, a timespan under 1 minute, other correlation types, `content_pack` and
+  OCSF mode are rejected with a reason. See the README section "Correlation rules (Lakewatch)".
+- A base rule of a correlation writes the context keys the correlation needs (`group-by`, value and
+  alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over its run window, and
+  suppressed (`suppress_until_time`) when the correlation has `generate: false`.
+- Discovery notes a correlation rule as `correlation rule: converted with the lakewatch format for workspace targets`.
 - **`-O prune_unsupported=true|false`** (default `true`; `DatabricksBackend(prune_unsupported=...)`
   in Python). Fields that a profile lists as `unsupported` are dropped where that only narrows the
   rule (an OR alternative, an AND branch inside an OR). The rule still fails if the field is under
@@ -21,6 +30,12 @@ All notable changes to this project are documented in this file. The format is b
   a closing `LakewatchPrunedWarning` otherwise.
 - The failure message says why a rule with an unsupported field fails: `(it is under a negation, so it can't be dropped)` or
   `(nothing is left once it's dropped)`.
+
+### Changed
+
+- Rules that a correlation references are emitted as signal-only rules (suppressed, with a `note`
+  starting with `signals only` in the report) instead of being skipped. In `content_pack` and OCSF
+  mode, a `generate: false` base rule is still skipped.
 
 ### Fixed
 
