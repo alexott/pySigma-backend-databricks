@@ -617,3 +617,40 @@ def test_temporal_two_profiles_one_label(tmp_path):
     sql = docs[-1]["batch"]["sql"]["query"]
     assert sql.count("THEN 'base'") == 2
     assert "WHEN 'c.s.access_denied__p_ct' THEN 'base' WHEN 'c.s.access_denied__p_ct2' THEN 'base'" in sql
+
+
+def test_extended_temporal_converts_with_warning():
+    text = BASE + "---" + OTHER_BASE + """
+---
+title: Ext
+id: 5f1b9c8e-2222-4a2b-8c3d-000000000004
+status: test
+correlation:
+    type: temporal
+    group-by:
+        - userIdentity.arn
+    timespan: 5m
+    condition: "base and not other"
+"""
+    _, docs, caught = _convert_recording(text)
+    sql = docs[-1]["batch"]["sql"]["query"]
+    assert any("'not' condition" in m for m in caught)
+    assert "access_denied__aws_cloudtrail" in sql and "other_denied__aws_cloudtrail" in sql
+    assert "array_contains(window_rules, 'base')" in sql
+    assert "rule_count" not in sql
+
+
+def test_low_temporal_condition_warns():
+    text = BASE + "---" + OTHER_BASE + TEMPORAL_CORR + "    condition:\n        lt: 2\n"
+    _, _, caught = _convert_recording(text)
+    assert any("condition rule_count < 2" in m for m in caught)
+
+
+def test_warning_points_at_caller():
+    text = BASE + CORR.replace("gte: 15", "lt: 15")
+    b = backend()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _docs(b, text)
+    w = next(w for w in caught if "sliding window" in str(w.message))
+    assert w.filename == __file__  # the caller of convert, not pySigma or the backend

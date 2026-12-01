@@ -2,13 +2,17 @@
 
 import re
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, Mapping, Optional, Tuple
 
 from sigma.correlations import (
+    CorrelationConditionAND,
+    CorrelationConditionNOT,
+    CorrelationConditionOR,
     SigmaCorrelationCondition,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationRule,
     SigmaCorrelationType,
+    SigmaExtendedCorrelationCondition,
     SigmaRuleReference,
 )
 from sigma.rule import SigmaRule, SigmaRuleBase
@@ -95,7 +99,7 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
         values = [f"`{k}`" for k in spec.value_keys]
         value = values[0] if len(values) == 1 else f"struct({', '.join(values)})"
         window_columns.append(f"size(collect_set({value}) OVER g) AS value_count")
-    if spec.kind == "temporal":
+    if spec.kind == "temporal" and spec.extended is None:
         window_columns.append("size(collect_set(sigma_rule) OVER g) AS rule_count")
     window_columns += ["min(event_time) OVER g AS window_start", "collect_set(sigma_rule) OVER g AS window_rules"]
     partition = f"PARTITION BY {', '.join(keys)} " if keys else ""
@@ -106,9 +110,13 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     select.append("max(event_count) AS event_count")
     if spec.kind == "value_count":
         select.append("max(value_count) AS value_count")
-    if spec.kind == "temporal":
+    if spec.kind == "temporal" and spec.extended is None:
         select.append("max(rule_count) AS rule_count")
     select.append("array_join(array_sort(array_distinct(flatten(collect_list(window_rules)))), ', ') AS rules")
+    if spec.extended is not None:
+        where = spec.extended
+    else:
+        where = f"{'rule_count' if spec.kind == 'temporal' else spec.kind} {spec.op} {spec.threshold}"
     lines = [
         "WITH sig AS (",
         f"SELECT DISTINCT {', '.join(cte_columns)}",
@@ -127,7 +135,7 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
         ")",
         f"SELECT {', '.join(select)}",
         "FROM w",
-        f"WHERE {'rule_count' if spec.kind == 'temporal' else spec.kind} {spec.op} {spec.threshold}",
+        f"WHERE {where}",
     ]
     if keys:
         lines.append(f"GROUP BY {', '.join(keys)}")
@@ -175,11 +183,31 @@ _LOW_OPS = frozenset({"<", "<=", "<>", "="})
 
 
 def condition_warning(spec: CorrelationSpec) -> Optional[str]:
-    """Return a warning for conditions (``<``, ``<=``, ``<>``, ``=``) that a sliding window meets too easily."""
-    if spec.op not in _LOW_OPS:
+    """Return a warning for conditions a sliding window meets too easily, else None.
+
+    That is ``not`` in an extended condition and the low operators (``<``, ``<=``, ``<>``, ``=``).
+    """
+    if spec.negated:
+        return f"correlation {spec.title}: a 'not' condition on a sliding window can match far more than intended"
+    if spec.extended is not None or spec.op not in _LOW_OPS:
         return None
-    return (f"correlation {spec.title}: condition {spec.kind} {spec.op} {spec.threshold} on a sliding window "
+    name = "rule_count" if spec.kind == "temporal" else spec.kind
+    return (f"correlation {spec.title}: condition {name} {spec.op} {spec.threshold} on a sliding window "
             "can match far more than intended")
+
+
+def render_extended(node, labels: Mapping[str, str]) -> Tuple[str, bool]:
+    """Render an extended condition tree as SQL over ``window_rules``; also report whether it has ``NOT``."""
+    if isinstance(node, SigmaRuleReference):
+        return f"array_contains(window_rules, '{labels[node.reference].replace(chr(39), chr(39) * 2)}')", False
+    if isinstance(node, CorrelationConditionNOT):
+        parts = [render_extended(arg, labels) for arg in node.args]
+        return f"(NOT {parts[0][0]})", True
+    parts = [render_extended(arg, labels) for arg in node.args]
+    joiner = " AND " if isinstance(node, CorrelationConditionAND) else " OR "
+    if not isinstance(node, (CorrelationConditionAND, CorrelationConditionOR)):
+        raise ValueError(f"unsupported extended condition node {type(node).__name__}")
+    return f"({joiner.join(p for p, _ in parts)})", any(n for _, n in parts)
 
 
 def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
@@ -194,11 +222,17 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in references):
         raise ValueError("correlation rules that reference other correlation rules are not supported yet")
     condition = rule.condition
-    if not isinstance(condition, SigmaCorrelationCondition):
+    extended = negated = None
+    if isinstance(condition, SigmaExtendedCorrelationCondition):
+        if rule.type != SigmaCorrelationType.TEMPORAL:
+            raise ValueError("extended conditions are not supported yet")
+        labels = {ref.reference: rule_label(ref.rule) for ref in references}
+        extended, negated = render_extended(condition.parsed, labels)
+    elif not isinstance(condition, SigmaCorrelationCondition):
         raise ValueError("extended conditions are not supported yet")
     is_value = rule.type == SigmaCorrelationType.VALUE_COUNT
     keys = tuple(context_key(f) for f in rule.group_by or [])
-    fieldref = condition.fieldref if is_value and condition.fieldref else []
+    fieldref = condition.fieldref if is_value and extended is None and condition.fieldref else []
     fields = [fieldref] if isinstance(fieldref, str) else list(fieldref)
     value_keys = tuple(dict.fromkeys(context_key(f) for f in fields))
     named = [("group-by key", k) for k in keys] + [("value_count field key", k) for k in value_keys]
@@ -211,10 +245,12 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
         kind=rule.type.name.lower(),
         keys=keys,
         value_keys=value_keys,
-        op=_OPS[condition.op],
-        threshold=condition.count,
+        op=">=" if extended else _OPS[condition.op],
+        threshold=0 if extended else condition.count,
         seconds=rule.timespan.seconds,
         title=rule.title,
+        extended=extended,
+        negated=bool(negated),
         refs=tuple(rule_label(ref.rule) for ref in references),
     )
 

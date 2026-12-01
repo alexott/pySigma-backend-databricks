@@ -616,7 +616,9 @@ class DatabricksBackend(TextQueryBackend):
         message = condition_warning(spec)
         if message is not None:
             with self._recording_warnings(result):
-                warnings.warn(message, UserWarning, stacklevel=2)
+                # frames: convert_correlation_rule <- pySigma list comprehension <- pySigma convert
+                # <- DatabricksBackend.convert <- the caller
+                warnings.warn(message, UserWarning, stacklevel=5)
         base_ids = [self._base_rule_key(ref.rule) for ref in rule.referenced_rules]
         return [json.dumps({"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
                             "report_key": key, "correlation": {"base_ids": base_ids, "labels": list(spec.refs)}})]

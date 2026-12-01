@@ -353,3 +353,51 @@ def test_keys_collision_case_insensitive():
     )
     with pytest.raises(ValueError, match="context key user is used for fields User and user"):
         correlation_keys(rules[0])
+
+
+EXT = """
+---
+title: Ext
+name: ext
+status: test
+correlation:
+  type: temporal
+  group-by: [userIdentity.arn]
+  timespan: 5m
+  condition: "base and not other"
+"""
+
+
+def test_render_extended():
+    from sigma.correlations import SigmaExtendedCorrelationCondition
+
+    from sigma.backends.databricks.lakewatch_correlation import render_extended
+
+    tree = SigmaExtendedCorrelationCondition("a and not (b or c)").parsed
+    assert render_extended(tree, {"a": "a", "b": "b", "c": "c"}) == (
+        "(array_contains(window_rules, 'a') AND (NOT (array_contains(window_rules, 'b') "
+        "OR array_contains(window_rules, 'c'))))", True)
+
+
+def test_spec_temporal_extended_without_rules_list():
+    spec = spec_from_rule(_load(BASE, OTHER, EXT)[2])
+    assert spec.extended is not None
+    assert spec.negated is True
+    assert spec.refs == ("base", "other")
+    assert condition_warning(spec) == (
+        "correlation Ext: a 'not' condition on a sliding window can match far more than intended")
+
+
+def test_extended_sql():
+    spec = spec_from_rule(_load(BASE, OTHER, EXT)[2])
+    sql = build_sql(spec, "t")
+    assert "WHERE (array_contains(window_rules, 'base') AND (NOT array_contains(window_rules, 'other')))" in sql
+    assert "rule_count" not in sql
+    assert "rule_count" not in correlation_context(spec)
+
+
+def test_low_temporal_condition_warns():
+    spec = spec_from_rule(_load(BASE, OTHER, _corr("T", rtype="temporal", cond="lt: 2", field=None,
+                                                   ref="base, other"))[2])
+    assert condition_warning(spec) == (
+        "correlation T: condition rule_count < 2 on a sliding window can match far more than intended")
