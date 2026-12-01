@@ -14,9 +14,20 @@ All notable changes to this project are documented in this file. The format is b
   timespans in seconds are supported; a `value_count` with a list `field` counts distinct value
   combinations. `lt`, `lte`, `neq` and `eq` convert with a `UserWarning`, as a sliding window can
   match far more than intended with them. This is for `target=workspace` in parsed mode (`-O parsers=...`).
-  Chains, other correlation types, `content_pack` and OCSF mode are rejected with a reason, and so
-  is a `group-by` or value key named like a column the correlation SQL adds (`rule`, `time`,
+  `content_pack` and OCSF mode are rejected with a reason, and so is a `group-by` or value key named like a column the correlation SQL adds (`rule`, `time`,
   `event_count`, ...). See the README section "Correlation rules (Lakewatch)".
+- **More correlation types in the `lakewatch` format:** `temporal`, `temporal_ordered`,
+  `value_sum`, `value_avg`, `value_percentile` and `value_median`. The numeric types read values
+  with `try_cast(... AS DOUBLE)` and drop signals with a missing or non-numeric value;
+  `value_median` is rendered as `percentile(<field>, 0.5)`. `temporal_ordered` supports only
+  `gte <number of rules>` and costs one window pass per step after the first.
+- **Extended `temporal` conditions** (`a and b`, `a or (b and c)`, `not`).
+- **Correlation chains:** a correlation can reference another correlation. When the parent
+  has `generate: false` (the default), a referenced child correlation is emitted suppressed. The
+  parent's keys must be child output columns, a chained `event_count` counts child signals, and the lookback grows by the schedule per chain level.
+  Reference cycles fail with `correlation reference cycle`.
+- A parent can't use a child's output column (`event_count`) directly as `field` or `group-by`:
+  the error suggests an alias.
 - A base rule of a correlation writes the context keys the correlation needs (`group-by`, value and
   alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over its run window, and
   suppressed (`suppress_until_time`) when the correlation has `generate: false`.
@@ -64,6 +75,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- `window` and the other output and helper columns (`sigma_rule`, `start`, `prev_start`,
+  `is_new`, `rule_count`, `value_sum`, `value_avg`, `value_percentile`, `value_median`, ...) are
+  reserved: a `group-by` or value key named like them fails.
+- Signal-only rules (suppressed base rules and child correlations) whose correlations all failed
+  are no longer emitted; the report lists them as skipped with `its correlation rules failed`.
+- `target=content_pack` discovery reports signal-only base rules as skipped, not `not_convertible`.
+- The `base rules missing for` note lists base rules that have no matching profile.
+- The sliding-window `UserWarning` points at the caller instead of backend internals.
 - Parser discovery checks the Lakewatch query size limit (65536 bytes). A rule whose query is too
   large is now listed as `not_convertible` with the same reason the conversion gives, instead of
   as convertible.

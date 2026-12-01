@@ -32,7 +32,7 @@ from sigma.conditions import ConditionAND, ConditionFieldEqualsValueExpression, 
 from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationType
 from sigma.exceptions import SigmaConfigurationError, SigmaConversionError, SigmaError
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaDetection, SigmaLevel, SigmaRule
@@ -55,9 +55,12 @@ from .field_paths import FieldPath, UnknownFieldError, resolve_schema_path, spli
 from .json_text import json_escape_string, looks_like_json
 from .lakewatch_correlation import (
     RULE_NAMES_MARKER,
+    SIGMA_RULE_MARKER,
     SUPPRESS_UNTIL,
     CorrelationSpec,
     build_sql,
+    chain_context,
+    check_chain_keys,
     condition_warning,
     correlation_context,
     correlation_keys,
@@ -66,6 +69,7 @@ from .lakewatch_correlation import (
     duration_seconds,
     format_duration,
     spec_from_rule,
+    sql_string_literal,
 )
 from .lakewatch_maps import (
     SEVERITY_MAP,
@@ -144,11 +148,6 @@ def _represent_str_block(dumper: yaml.SafeDumper, data: str):
 
 
 _LakewatchDumper.add_representer(str, _represent_str_block)
-
-
-def sql_string_literal(text: str) -> str:
-    """Quote ``text`` as a Spark SQL string literal (backslash and single quote escaped)."""
-    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def lower_literal_text(name: str) -> str:
@@ -489,6 +488,7 @@ class DatabricksBackend(TextQueryBackend):
         self._discovering = False
         # Correlation rules converted in this run by report key (to fail them at finalization).
         self._correlation_rules: Dict[str, SigmaCorrelationRule] = {}
+        self._base_rules: Dict[str, SigmaRule] = {}
 
     @staticmethod
     def _parse_target(value: Optional[str]) -> str:
@@ -529,6 +529,7 @@ class DatabricksBackend(TextQueryBackend):
             return yaml.safe_dump(self.discover_parsers(rule_collection), sort_keys=False, allow_unicode=True)
         self._converted_ids = set()
         self._correlation_rules = {}
+        self._base_rules = {}
         self._raw_warned = False
         self._report = ConversionReport()
         self._current_report_key = None
@@ -600,6 +601,13 @@ class DatabricksBackend(TextQueryBackend):
             self._parsed_setup()
             try:
                 spec = spec_from_rule(rule)
+                for ref in rule.referenced_rules:
+                    if isinstance(ref.rule, SigmaCorrelationRule):
+                        try:
+                            child_spec = spec_from_rule(ref.rule)
+                        except ValueError:
+                            continue  # the child fails on its own; the parent then lacks its name
+                        check_chain_keys(rule, ref.rule, child_spec)
             except ValueError as e:
                 raise LakewatchConversionError(rule, str(e)) from None
             status, sql, core = self._lakewatch_body(rule, "", spec)
@@ -612,13 +620,19 @@ class DatabricksBackend(TextQueryBackend):
             return []
         key, result = self._report.result(rule, None)
         self._correlation_rules[key] = rule
+        if getattr(rule, "_backreferences", None) and not rule._output:
+            # A chained correlation with generate: false only feeds its parents, like a base rule.
+            self._report.add_note(key, "signals only: suppressed, feeds a correlation rule (generate: false)")
         message = condition_warning(spec)
         if message is not None:
             with self._recording_warnings(result):
-                warnings.warn(message, UserWarning, stacklevel=2)
-        base_ids = [self._base_rule_key(ref.rule) for ref in rule.rules]
+                # frames: convert_correlation_rule <- pySigma list comprehension <- pySigma convert
+                # <- DatabricksBackend.convert <- the caller
+                warnings.warn(message, UserWarning, stacklevel=5)
+        base_ids = [self._base_rule_key(ref.rule) for ref in rule.referenced_rules]
         return [json.dumps({"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
-                            "report_key": key, "correlation": {"base_ids": base_ids}})]
+                            "report_key": key, "sigma_id": self._base_rule_key(rule),
+                            "correlation": {"base_ids": base_ids, "labels": list(spec.refs)}})]
 
     @staticmethod
     def _base_rule_key(rule: Any) -> str:
@@ -1605,9 +1619,14 @@ class DatabricksBackend(TextQueryBackend):
                 entry["logsource"] = {"product": ls.product, "category": ls.category, "service": ls.service}
                 convertible: List[str] = []
                 failed: Dict[str, str] = {}
+                # A pack has no correlations: a generate: false rule is skipped, not unconvertible.
+                signal_only = (self.target == "content_pack" and bool(getattr(rule, "_backreferences", None))
+                               and not rule._output)
                 for profile, schema in profiles:
                     block = profile.block_for(rule.logsource)
                     if block is None or not _routes(profile, schema, block, rule):
+                        continue
+                    if signal_only:
                         continue
                     reason = self._discover_one(rule, (profile, schema, getattr(profile, "table", "")), block)
                     if reason is None:
@@ -1619,6 +1638,8 @@ class DatabricksBackend(TextQueryBackend):
                 status = rule.status.name.lower() if rule.status is not None else None
                 if status in ("deprecated", "unsupported"):
                     entry["note"] = f"status {status} (would be skipped)"
+                elif signal_only:
+                    entry["note"] = "referenced by a correlation rule (content_pack, would be skipped)"
                 elif not convertible and not failed:
                     entry["note"] = "no profile matches the logsource"
                 entries.append(entry)
@@ -2133,6 +2154,7 @@ class DatabricksBackend(TextQueryBackend):
                                     "sigma_id": self._base_rule_key(rule)}
         if self._current_report_key is not None:
             envelope["report_key"] = self._current_report_key
+            self._base_rules[self._current_report_key] = rule
         return json.dumps(envelope)
 
     def _lakewatch_body(self, rule: Any, query: str, spec: Optional[CorrelationSpec] = None
@@ -2263,7 +2285,19 @@ class DatabricksBackend(TextQueryBackend):
         if chosen.select is not None:
             raise self._parsed_error("select overrides are not supported for correlation rules")
         summary = chosen.summary if chosen.summary is not None else correlation_summary(spec)
-        context = chosen.context if chosen.context is not None else correlation_context(spec)
+        context = dict(chosen.context if chosen.context is not None else correlation_context(spec))
+        if self.target != "content_pack" and getattr(rule, "_backreferences", None):
+            # The correlations over this one read these keys from its signals.
+            titles = self._correlation_titles(rule)
+            by_lower = {k.lower(): k for k in context}
+            for name, wanted in chain_context(rule, spec).items():
+                existing = by_lower.get(name.lower())
+                if existing is not None and (existing != name or context[existing] != wanted):
+                    raise self._parsed_error(
+                        f"override context {existing} ({context[existing]}) clashes with correlation key {name} "
+                        f"of correlation {titles}")
+                context[name] = wanted
+                by_lower[name.lower()] = name
         columns = {name.lower() for name in correlation_context(spec)} | {"time"}
         for template, what in ((summary, "summary"), *((v, "context value") for v in context.values())):
             if unbalanced_braces(template):
@@ -2281,6 +2315,9 @@ class DatabricksBackend(TextQueryBackend):
         # A window already reported must not be reported again by an overlapping run.
         doc["deduplication"] = "DEDUPLICATION_ENABLED"
         doc["deduplication_time_window"] = self._run_window(lookback)
+        if getattr(rule, "_backreferences", None) and not rule._output:
+            # generate: false: the correlation writes signals for its parents but opens no alerts.
+            doc["suppress_until_time"] = SUPPRESS_UNTIL
         doc["output"] = {"summary": summary, "context": context, "event_time_column": "time",
                          "default_context": False}
         mitre = build_mitre_mapping(rule)
@@ -2441,9 +2478,10 @@ class DatabricksBackend(TextQueryBackend):
         for index, envelope in enumerate(documents):
             if "correlation" not in envelope:
                 final[index] = self._name_document(envelope, used, resource_ids, base_names)
-        for index, envelope in enumerate(documents):
-            if "correlation" in envelope and self._fill_rule_names(envelope, base_names):
-                final[index] = self._name_document(envelope, used, resource_ids, base_names)
+        for index in self._correlation_order(documents):
+            if self._fill_rule_names(documents[index], base_names):
+                final[index] = self._name_document(documents[index], used, resource_ids, base_names)
+        self._drop_failed_signal_only(documents, final, used, base_names)
         named = [final[index] for index in sorted(final)]
         self._report.add_errors(self.errors[self._errors_start:])
         self.last_report = report = self._report.to_dict()
@@ -2459,6 +2497,67 @@ class DatabricksBackend(TextQueryBackend):
         if narrowed:
             warnings.warn(narrowed, LakewatchPrunedWarning, stacklevel=2)
         return self._dump_lakewatch_documents([doc for _, doc in named])
+
+    def _drop_failed_signal_only(self, documents: List[Dict[str, Any]],
+                                 final: Dict[int, Tuple[str, Dict[str, Any]]], used: Set[str],
+                                 base_names: Dict[str, List[str]]) -> None:
+        """Drop the signal-only documents whose correlations all failed or were rejected.
+
+        A signal-only document (a ``generate: false`` base rule or child correlation) exists only to
+        feed the correlations over it. A correlation counts as failed when it has no named
+        document: rejected before conversion, or failed in ``_fill_rule_names``. Dropping a child
+        correlation can in turn orphan its own base rules, so this repeats until nothing changes.
+        """
+        if self.target == "content_pack":
+            return
+        alive = {documents[i]["sigma_id"] for i in final if "correlation" in documents[i]}
+        changed = True
+        while changed:
+            changed = False
+            for index in sorted(final):
+                envelope = documents[index]
+                key = envelope.get("report_key")
+                rule = (self._correlation_rules if "correlation" in envelope else self._base_rules).get(key)
+                if rule is None or rule._output:
+                    continue  # only signal-only (generate: false) documents are dropped
+                feeders = getattr(rule, "_backreferences", None)
+                if not feeders or any(self._base_rule_key(c) in alive for c in feeders):
+                    continue
+                name = final.pop(index)[0]
+                used.discard(name)
+                names = base_names.get(envelope.get("sigma_id"), [])
+                if name in names:
+                    names.remove(name)
+                self._report.clear_rule_names(key)
+                self._report.mark_skipped(key, "its correlation rules failed")
+                alive.discard(envelope.get("sigma_id"))
+                changed = True
+
+    @staticmethod
+    def _correlation_order(documents: List[Dict[str, Any]]) -> List[int]:
+        """Indexes of the correlation documents, children before the correlations that reference them.
+
+        Within a level the document order is kept. Correlations on a reference cycle (rejected
+        earlier by ``spec_from_rule``) come last, so that they fail for lack of names.
+        """
+        indexes = {e["sigma_id"]: i for i, e in enumerate(documents) if "correlation" in e and "sigma_id" in e}
+        order: List[int] = []
+        placed: Set[int] = set()
+
+        def visit(index: int, path: Tuple[int, ...]) -> None:
+            if index in placed or index in path:
+                return
+            for base_id in documents[index]["correlation"]["base_ids"]:
+                child = indexes.get(base_id)
+                if child is not None:
+                    visit(child, (*path, index))
+            placed.add(index)
+            order.append(index)
+
+        for index in sorted(indexes.values()):
+            visit(index, ())
+        order += [i for i, e in enumerate(documents) if "correlation" in e and i not in placed]
+        return order
 
     def _name_document(self, envelope: Dict[str, Any], used: Set[str], resource_ids: Dict[str, str],
                        base_names: Dict[str, List[str]]) -> Tuple[str, Dict[str, Any]]:
@@ -2494,22 +2593,41 @@ class DatabricksBackend(TextQueryBackend):
         It fails when none of its base rules has a document or the final SQL is too large:
         collected under ``-s`` (the document is dropped), raised otherwise.
         """
-        names = [n for base_id in envelope["correlation"]["base_ids"] for n in base_names.get(base_id, [])]
+        correlation = envelope["correlation"]
+        pairs = [(n, label) for base_id, label in zip(correlation["base_ids"], correlation["labels"], strict=True)
+                 for n in base_names.get(base_id, [])]
+        names = [n for n, _ in pairs]
+        parent = self._correlation_rules[envelope["report_key"]]
+        unnamed = [ref.rule.title for ref in parent.referenced_rules
+                   if self._base_rule_key(ref.rule) not in base_names]
+        # A missing child correlation fails the parent; so does any missing rule of a temporal one.
+        temporal = parent.type in (SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.TEMPORAL_ORDERED)
+        missing_children = [ref.rule.title for ref in parent.referenced_rules
+                            if isinstance(ref.rule, SigmaCorrelationRule)
+                            and self._base_rule_key(ref.rule) not in base_names]
         catalog, schema = (self.catalog_name or "").strip(), (self.schema_name or "").strip()
         reason: Optional[str] = None
-        if not names:
-            reason = "no converted base rules"
+        if not names or missing_children or (temporal and unnamed):
+            reason = "no converted base rules" + (f": {', '.join(unnamed)}" if unnamed else "")
         else:
             batch = envelope["doc"]["batch"]["sql"]
-            batch["query"] = batch["query"].replace(
-                RULE_NAMES_MARKER, ", ".join(sql_string_literal(f"{catalog}.{schema}.{n}") for n in names))
+            qualified = [sql_string_literal(f"{catalog}.{schema}.{n}") for n in names]
+            whens = " ".join(f"WHEN {q} THEN {sql_string_literal(label)}"
+                             for q, (_, label) in zip(qualified, pairs, strict=True))
+            batch["query"] = batch["query"].replace(RULE_NAMES_MARKER, ", ".join(qualified)).replace(
+                SIGMA_RULE_MARKER, whens)
             size = len(batch["query"].encode("utf-8"))
             if size > V2_SQL_MAX_BYTES:
                 reason = f"query is {size} bytes, over the Lakewatch limit of {V2_SQL_MAX_BYTES} bytes"
         key = envelope["report_key"]
         if reason is None:
-            missing = [f"{ref.rule.title} ({profile})" for ref in self._correlation_rules[key].rules
-                       for profile in self._report.failed_profiles(ref.rule)]
+            missing = []
+            for ref in self._correlation_rules[key].referenced_rules:
+                profiles = self._report.failed_profiles(ref.rule)
+                if profiles:
+                    missing += [f"{ref.rule.title} ({profile})" for profile in profiles]
+                elif self._base_rule_key(ref.rule) not in base_names:
+                    missing.append(f"{ref.rule.title} (no profile matches)")
             if missing:
                 self._report.add_note(key, f"base rules missing for: {', '.join(missing)}")
             return True

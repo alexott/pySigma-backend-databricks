@@ -161,6 +161,10 @@ class ConversionReport:
         """Record a final (deduplicated) rule name of the result."""
         self._results[report_key]["rule_names"].append(rule_name)
 
+    def clear_rule_names(self, report_key: str) -> None:
+        """Forget the final rule names of a result (its document was dropped)."""
+        self._results[report_key]["rule_names"].clear()
+
     def failed_profiles(self, rule: Any) -> List[Optional[str]]:
         """Profiles of the failed results of ``rule`` (empty when the rule has no record)."""
         position = self._index.get(id(rule))

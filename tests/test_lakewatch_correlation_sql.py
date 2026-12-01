@@ -7,8 +7,11 @@ from sigma.collection import SigmaCollection
 
 from sigma.backends.databricks.lakewatch_correlation import (
     RULE_NAMES_MARKER,
+    SIGMA_RULE_MARKER,
     CorrelationSpec,
     build_sql,
+    chain_context,
+    check_chain_keys,
     condition_warning,
     context_key,
     correlation_context,
@@ -50,7 +53,7 @@ def test_value_count_sql():
     assert "count(*) OVER g AS event_count" in sql
     assert "size(collect_set(`eventName`) OVER g) AS value_count" in sql
     assert "min(event_time) OVER g AS window_start" in sql
-    assert "collect_set(rule) OVER g AS window_rules" in sql
+    assert "collect_set(sigma_rule) OVER g AS window_rules" in sql
     assert ("WINDOW g AS (PARTITION BY `userIdentity_arn` ORDER BY event_time "
             "RANGE BETWEEN INTERVAL 600 SECONDS PRECEDING AND CURRENT ROW)") in sql
     assert ("SELECT max(event_time) AS time, min(window_start) AS window_start, max(event_time) AS window_end, "
@@ -59,6 +62,21 @@ def test_value_count_sql():
     assert "FROM w\nWHERE value_count >= 15\nGROUP BY `userIdentity_arn`\nHAVING count(*) > 0" in sql
     assert "window(" not in sql
     assert sql.index("IN_TIMERANGE") < sql.index("),\nw AS (")  # filter inside the first CTE
+
+
+def test_sql_has_sigma_rule_case():
+    sql = build_sql(EC, "`c`.`__lakewatch`.`signals`")
+    assert f"CASE rule_name {SIGMA_RULE_MARKER} END AS sigma_rule" in sql
+    assert "collect_set(sigma_rule) OVER g AS window_rules" in sql
+
+
+def test_temporal_sql():
+    spec = CorrelationSpec("temporal", ("User",), (), ">=", 2, 300, "T")
+    sql = build_sql(spec, "t")
+    assert "size(collect_set(sigma_rule) OVER g) AS rule_count" in sql
+    assert "max(rule_count) AS rule_count" in sql
+    assert "WHERE rule_count >= 2" in sql
+    assert list(correlation_context(spec))[:3] == ["User", "event_count", "rule_count"]
 
 
 def test_value_count_sql_two_fields():
@@ -143,6 +161,7 @@ def _corr(
     ref="base",
 ):
     field_line = f"    field: {field}\n" if field else ""
+    condition = f"  condition:\n    {cond}\n" if cond is not None else ""
     return f"""
 ---
 title: {title}
@@ -153,9 +172,7 @@ correlation:
   rules: [{ref}]
   group-by: {group_by}
   timespan: {timespan}
-{extra}  condition:
-    {cond}
-{field_line}"""
+{extra}{condition}{field_line}"""
 
 
 def _load(*docs):
@@ -167,7 +184,8 @@ def _load(*docs):
 def test_spec_value_count():
     corr = _load(BASE, _corr("C"))[1]
     assert spec_from_rule(corr) == CorrelationSpec(
-        "value_count", ("userIdentity_arn",), ("eventName",), ">=", 15, 600, "C"
+        "value_count", ("userIdentity_arn",), ("eventName",), ">=", 15, 600, "C",
+        refs=("base",),
     )
 
 
@@ -188,20 +206,49 @@ def test_spec_seconds_and_neq():
 
 def test_spec_event_count_no_group_by():
     corr = _load(BASE, _corr("C", rtype="event_count", group_by="[]", cond="gt: 3", field=None))[1]
-    assert spec_from_rule(corr) == CorrelationSpec("event_count", (), (), ">", 3, 600, "C")
+    assert spec_from_rule(corr) == CorrelationSpec(
+        "event_count", (), (), ">", 3, 600, "C", refs=("base",))
 
 
-def test_spec_rejects_temporal_and_chains():
-    rules = _load(BASE, OTHER, _corr("T", rtype="temporal", ref="base, other", cond="gte: 2", field=None))
-    with pytest.raises(
-        ValueError,
-        match=r"correlation type temporal not supported by the lakewatch format "
-        r"\(supported: event_count, value_count\)",
-    ):
-        spec_from_rule(rules[2])
-    rules = _load(BASE, _corr("C"), _corr("Chain", ref="c"))
-    with pytest.raises(ValueError, match="reference other correlation rules are not supported yet"):
-        spec_from_rule(rules[2])
+def test_spec_temporal_default_condition():
+    rules = _load(BASE, OTHER, _corr("T", rtype="temporal", ref="base, other", cond=None, field=None))
+    spec = spec_from_rule(rules[2])
+    assert (spec.kind, spec.op, spec.threshold, spec.refs) == ("temporal", ">=", 2, ("base", "other"))
+
+
+def _chain(child_group_by="[userIdentity.arn]", parent_group_by="[userIdentity.arn]"):
+    return _load(BASE, OTHER, _corr("C", rtype="event_count", group_by=child_group_by, cond="gt: 3", field=None),
+                 _corr("P", rtype="temporal", group_by=parent_group_by, ref="c, other", cond=None, field=None))
+
+
+def test_spec_chain_depth_and_lookback():
+    _, _, child, parent = _chain()
+    assert spec_from_rule(child).depth == 1
+    spec = spec_from_rule(parent)
+    assert spec.depth == 2 and spec.refs == ("c", "other")
+    assert correlation_lookback(spec, "1h", None) == format_duration(600 + 7200)
+    assert correlation_lookback(spec, "1h", "1d") == "1d"
+    assert correlation_lookback(spec_from_rule(child), "1h", None) == format_duration(600 + 3600)
+
+
+def test_spec_chain_cycle():
+    rules = _load(_corr("A", rtype="event_count", ref="b", cond="gt: 3", field=None),
+                  _corr("B", rtype="event_count", ref="a", cond="gt: 3", field=None))
+    with pytest.raises(ValueError, match="correlation reference cycle"):
+        spec_from_rule(rules[0])
+
+
+def test_chain_context():
+    _, _, child, parent = _chain()
+    assert chain_context(child, spec_from_rule(child)) == {"userIdentity_arn": "{userIdentity_arn}"}
+
+
+def test_chain_context_missing_key():
+    _, _, child, parent = _chain(child_group_by="[User]", parent_group_by="[ComputerName]")
+    spec = spec_from_rule(child)
+    assert chain_context(child, spec) == {}  # only what the child can provide
+    with pytest.raises(ValueError, match=r"key ComputerName is not an output column of correlation C \(columns: "):
+        check_chain_keys(parent, child, spec)
 
 
 def test_keys_plain_and_value():
@@ -291,6 +338,14 @@ def test_spec_rejects_reserved_group_by_key(name):
         spec_from_rule(corr)
 
 
+@pytest.mark.parametrize("name", ["window", "rule_count", "value_sum", "value_avg", "value_percentile",
+                                  "value_median", "sigma_rule", "start", "prev_start", "is_new"])
+def test_reserved_new_columns(name):
+    corr = _load(BASE, _corr("C", group_by=f"[{name}]"))[1]
+    with pytest.raises(ValueError, match=f"group-by key {name} clashes with a column of the correlation SQL"):
+        spec_from_rule(corr)
+
+
 def test_spec_rejects_reserved_alias_and_value_key():
     extra = ALIAS.replace("src:", "window_end:")
     corr = _load(BASE, _corr("C", group_by="[window_end]", extra=extra, rtype="event_count", field=None))[1]
@@ -322,3 +377,214 @@ def test_keys_collision_case_insensitive():
     )
     with pytest.raises(ValueError, match="context key user is used for fields User and user"):
         correlation_keys(rules[0])
+
+
+EXT = """
+---
+title: Ext
+name: ext
+status: test
+correlation:
+  type: temporal
+  group-by: [userIdentity.arn]
+  timespan: 5m
+  condition: "base and not other"
+"""
+
+
+def test_render_extended():
+    from sigma.correlations import SigmaExtendedCorrelationCondition
+
+    from sigma.backends.databricks.lakewatch_correlation import render_extended
+
+    tree = SigmaExtendedCorrelationCondition("a and not (b or c)").parsed
+    assert render_extended(tree, {"a": "a", "b": "b", "c": "c"}) == (
+        "(array_contains(window_rules, 'a') AND (NOT (array_contains(window_rules, 'b') "
+        "OR array_contains(window_rules, 'c'))))", True)
+
+
+def test_spec_temporal_extended_without_rules_list():
+    spec = spec_from_rule(_load(BASE, OTHER, EXT)[2])
+    assert spec.extended is not None
+    assert spec.negated is True
+    assert spec.refs == ("base", "other")
+    assert condition_warning(spec) == (
+        "correlation Ext: a 'not' condition on a sliding window can match far more than intended")
+
+
+def test_extended_sql():
+    spec = spec_from_rule(_load(BASE, OTHER, EXT)[2])
+    sql = build_sql(spec, "t")
+    assert "WHERE (array_contains(window_rules, 'base') AND (NOT array_contains(window_rules, 'other')))" in sql
+    assert "rule_count" not in sql
+    assert "rule_count" not in correlation_context(spec)
+
+
+def test_low_temporal_condition_warns():
+    spec = spec_from_rule(_load(BASE, OTHER, _corr("T", rtype="temporal", cond="lt: 2", field=None,
+                                                   ref="base, other"))[2])
+    assert condition_warning(spec) == (
+        "correlation T: condition rule_count < 2 on a sliding window can match far more than intended")
+
+
+def test_value_sum_sql():
+    spec = CorrelationSpec("value_sum", ("userIdentity_arn",), ("bytes",), ">", 1000000, 600, "S")
+    sql = build_sql(spec, "t")
+    assert "try_cast(get_json_object(context, '$.bytes') AS DOUBLE) AS `bytes`" in sql
+    assert "sum(`bytes`) OVER g AS value_sum" in sql
+    assert "max(value_sum) AS value_sum" in sql
+    assert "WHERE value_sum > 1000000" in sql
+    assert "`bytes` IS NOT NULL" in sql
+    assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
+
+
+def test_value_percentile_sql():
+    spec = CorrelationSpec("value_percentile", (), ("bytes",), ">", 100, 600, "P", percentile=95)
+    sql = build_sql(spec, "t")
+    assert "try_cast(get_json_object(context, '$.bytes') AS DOUBLE) AS `bytes`" in sql
+    assert "percentile(`bytes`, 0.95) OVER g AS value_percentile" in sql
+    assert "max(value_percentile) AS value_percentile" in sql
+    assert "WHERE value_percentile > 100" in sql
+    assert "percentile(`bytes`, 0.05) OVER g" in build_sql(
+        CorrelationSpec("value_percentile", (), ("bytes",), ">", 1, 60, "P", percentile=5), "t")
+
+
+def test_value_median_sql():
+    sql = build_sql(CorrelationSpec("value_median", (), ("bytes",), ">", 100, 600, "M"), "t")
+    assert "percentile(`bytes`, 0.5) OVER g AS value_median" in sql
+    assert "median(" not in sql.replace("value_median(", "")
+    assert "max(value_median) AS value_median" in sql
+    assert "WHERE value_median > 100" in sql
+
+
+@pytest.mark.parametrize("percentile,message", [
+    (None, "value_percentile needs condition.percentile"),
+    (0, "value_percentile: percentile must be between 1 and 99"),
+    (100, "value_percentile: percentile must be between 1 and 99"),
+])
+def test_spec_percentile_errors(percentile, message):
+    cond = "gt: 5" + (f"\n    percentile: {percentile}" if percentile is not None else "")
+    text = _corr("C", rtype="value_percentile", field="bytes", cond=cond)
+    corr = _load(BASE, text)[1]  # pySigma loads all of these; spec_from_rule rejects them
+    with pytest.raises(ValueError, match=message):
+        spec_from_rule(corr)
+
+
+def test_spec_percentile_ok():
+    text = _corr("C", rtype="value_percentile", field="bytes", cond="gt: 5\n    percentile: 90")
+    spec = spec_from_rule(_load(BASE, text)[1])
+    assert (spec.kind, spec.percentile, spec.value_keys) == ("value_percentile", 90, ("bytes",))
+    assert list(correlation_context(spec))[:3] == ["userIdentity_arn", "event_count", "value_percentile"]
+    assert condition_warning(spec) is None
+
+
+def test_value_avg_sql():
+    sql = build_sql(CorrelationSpec("value_avg", (), ("bytes",), ">", 500, 600, "A"), "t")
+    assert "avg(`bytes`) OVER g AS value_avg" in sql
+    assert "max(value_avg) AS value_avg" in sql
+    assert "WHERE value_avg > 500" in sql
+
+
+@pytest.mark.parametrize("rtype", ["value_sum", "value_avg"])
+@pytest.mark.parametrize("field,message", [
+    ("[a, b]", "{t} takes one field, not a list"),
+])
+def test_spec_value_sum_requires_one_field(rtype, field, message):
+    corr = _load(BASE, _corr("C", rtype=rtype, field=field, cond="gt: 5"))[1]
+    with pytest.raises(ValueError, match=message.format(t=rtype)):
+        spec_from_rule(corr)
+
+
+def test_spec_value_sum_ok():
+    corr = _load(BASE, _corr("C", rtype="value_sum", field="bytes", cond="gt: 5"))[1]
+    spec = spec_from_rule(corr)
+    assert (spec.kind, spec.value_keys, spec.op, spec.threshold) == ("value_sum", ("bytes",), ">", 5)
+    assert list(correlation_context(spec)) == [
+        "userIdentity_arn", "event_count", "value_sum", "window_start", "window_end", "rules"]
+
+
+def test_condition_warning_value_types():
+    low = {"value_sum": "correlation S: condition value_sum < 5 on a sliding window can match far more than intended"}
+    assert condition_warning(CorrelationSpec("value_sum", (), ("b",), "<", 5, 60, "S")) == low["value_sum"]
+    assert condition_warning(CorrelationSpec("value_avg", (), ("b",), "<", 5, 60, "S")) is None
+
+
+@pytest.mark.parametrize("rtype", ["value_sum", "value_avg", "value_median"])
+def test_numeric_type_without_field_rejected_by_pysigma(rtype):
+    with pytest.raises(Exception, match="without field reference"):
+        _load(BASE, _corr("C", rtype=rtype, field=None, cond="gt: 5"))
+
+
+OO = CorrelationSpec("temporal_ordered", ("User",), (), ">=", 2, 3600, "O", refs=("a", "b"))
+
+
+def test_ordered_sql_two_steps():
+    sql = build_sql(OO, "t")
+    for part in ("s1 AS (", "u2 AS (", "c2 AS (", "s2 AS (",
+                 "max(start) OVER (PARTITION BY `User` ORDER BY event_time "
+                 "RANGE BETWEEN INTERVAL 3600 SECONDS PRECEDING AND CURRENT ROW) AS prev_start",
+                 "prev_start >= event_time - INTERVAL 3600 SECONDS", "FROM s2", "'a, b' AS rules",
+                 "sigma_rule = 'a' AND `User` IS NOT NULL", "sigma_rule = 'b' AND `User` IS NOT NULL",
+                 f"rule_name IN ({RULE_NAMES_MARKER})",
+                 f"CASE rule_name {SIGMA_RULE_MARKER} END AS sigma_rule", "GROUP BY `User`", "HAVING count(*) > 0"):
+        assert part in sql, part
+    assert "s3" not in sql
+    sig_where = sql[sql.index("FROM t\nWHERE"):sql.index("),\ns1")]
+    assert "IS NOT NULL" not in sig_where
+    assert list(correlation_context(OO)) == ["User", "window_start", "window_end", "rules"]
+    assert condition_warning(OO) is None
+
+
+def test_ordered_sql_three_steps_no_group_by():
+    spec = CorrelationSpec("temporal_ordered", (), (), ">=", 3, 60, "O", refs=("a", "b", "c"))
+    sql = build_sql(spec, "t")
+    assert "s3 AS (" in sql and "FROM s3" in sql and "'a, b, c' AS rules" in sql
+    assert "PARTITION BY" not in sql and "GROUP BY" not in sql
+    assert "HAVING count(*) > 0" in sql
+
+
+def test_ordered_sql_repeated_rule():
+    spec = CorrelationSpec("temporal_ordered", ("User",), (), ">=", 3, 60, "O", refs=("a", "a", "b"))
+    sql = build_sql(spec, "t")
+    c2 = sql[sql.index("c2 AS ("):sql.index("s2 AS (")]
+    c3 = sql[sql.index("c3 AS ("):sql.index("s3 AS (")]
+    assert "AND INTERVAL 1 MICROSECOND PRECEDING)" in c2
+    assert "AND CURRENT ROW)" in c3 and "MICROSECOND" not in c3
+
+
+@pytest.mark.parametrize("cond,message", [
+    ("EXT", "temporal_ordered does not support extended conditions"),
+    ("gte: 1", r"temporal_ordered supports only the default condition \(gte 2\)"),
+    ("gt: 2", r"temporal_ordered supports only the default condition \(gte 2\)"),
+])
+def test_spec_ordered_rejects(cond, message):
+    if cond == "EXT":
+        text = EXT.replace("type: temporal", "type: temporal_ordered")
+    else:
+        text = _corr("T", rtype="temporal_ordered", ref="base, other", cond=cond, field=None)
+    with pytest.raises(ValueError, match=message):
+        spec_from_rule(_load(BASE, OTHER, text)[2])
+
+
+def test_spec_ordered_default():
+    spec = spec_from_rule(_load(BASE, OTHER, _corr("T", rtype="temporal_ordered", ref="base, other", cond=None,
+                                                    field=None))[2])
+    assert (spec.kind, spec.refs, spec.keys, spec.seconds) == (
+        "temporal_ordered", ("base", "other"), ("userIdentity_arn",), 600)
+
+
+def test_keys_alias_in_list_field():
+    rules = _load(BASE, _corr("C", extra=ALIAS, field="[src, eventName]"))
+    assert correlation_keys(rules[0]) == {
+        "userIdentity_arn": "userIdentity.arn", "src": "sourceIPAddress", "sourceIPAddress": "sourceIPAddress",
+        "eventName": "eventName"}
+
+
+@pytest.mark.parametrize("rtype, cond", [
+    ("value_percentile", "lt: 5\n    percentile: 90"),
+    ("value_median", "lt: 5"),
+])
+def test_percentile_median_lt_has_no_warning(rtype, cond):
+    spec = spec_from_rule(_load(BASE, _corr("C", rtype=rtype, field="bytes", cond=cond))[1])
+    assert spec.op == "<"
+    assert condition_warning(spec) is None
