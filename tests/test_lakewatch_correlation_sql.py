@@ -11,6 +11,7 @@ from sigma.backends.databricks.lakewatch_correlation import (
     CorrelationSpec,
     build_sql,
     chain_context,
+    check_chain_keys,
     condition_warning,
     context_key,
     correlation_context,
@@ -254,9 +255,10 @@ def test_chain_context():
 
 def test_chain_context_missing_key():
     _, _, child, parent = _chain(child_group_by="[User]", parent_group_by="[ComputerName]")
-    with pytest.raises(ValueError, match=r"correlation P: key ComputerName is not an output column of "
-                                         r"correlation C \(columns: "):
-        chain_context(child, spec_from_rule(child))
+    spec = spec_from_rule(child)
+    assert chain_context(child, spec) == {}  # only what the child can provide
+    with pytest.raises(ValueError, match=r"key ComputerName is not an output column of correlation C \(columns: "):
+        check_chain_keys(parent, child, spec)
 
 
 def test_keys_plain_and_value():

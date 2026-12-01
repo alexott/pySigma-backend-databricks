@@ -32,7 +32,7 @@ from sigma.conditions import ConditionAND, ConditionFieldEqualsValueExpression, 
 from sigma.conversion.base import TextQueryBackend
 from sigma.conversion.deferred import DeferredQueryExpression
 from sigma.conversion.state import ConversionState
-from sigma.correlations import SigmaCorrelationRule
+from sigma.correlations import SigmaCorrelationRule, SigmaCorrelationType
 from sigma.exceptions import SigmaConfigurationError, SigmaConversionError, SigmaError
 from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaDetection, SigmaLevel, SigmaRule
@@ -60,6 +60,7 @@ from .lakewatch_correlation import (
     CorrelationSpec,
     build_sql,
     chain_context,
+    check_chain_keys,
     condition_warning,
     correlation_context,
     correlation_keys,
@@ -602,6 +603,13 @@ class DatabricksBackend(TextQueryBackend):
             self._parsed_setup()
             try:
                 spec = spec_from_rule(rule)
+                for ref in rule.referenced_rules:
+                    if isinstance(ref.rule, SigmaCorrelationRule):
+                        try:
+                            child_spec = spec_from_rule(ref.rule)
+                        except ValueError:
+                            continue  # the child fails on its own; the parent then lacks its name
+                        check_chain_keys(rule, ref.rule, child_spec)
             except ValueError as e:
                 raise LakewatchConversionError(rule, str(e)) from None
             status, sql, core = self._lakewatch_body(rule, "", spec)
@@ -2274,17 +2282,16 @@ class DatabricksBackend(TextQueryBackend):
         context = dict(chosen.context if chosen.context is not None else correlation_context(spec))
         if self.target != "content_pack" and getattr(rule, "_backreferences", None):
             # The correlations over this one read these keys from its signals.
-            try:
-                needed = chain_context(rule, spec)
-            except ValueError as e:
-                raise self._parsed_error(str(e)) from None
             titles = self._correlation_titles(rule)
-            for name, wanted in needed.items():
-                if context.get(name, wanted) != wanted:
+            by_lower = {k.lower(): k for k in context}
+            for name, wanted in chain_context(rule, spec).items():
+                existing = by_lower.get(name.lower())
+                if existing is not None and (existing != name or context[existing] != wanted):
                     raise self._parsed_error(
-                        f"override context {name} ({context[name]}) clashes with correlation key {name} "
+                        f"override context {existing} ({context[existing]}) clashes with correlation key {name} "
                         f"of correlation {titles}")
                 context[name] = wanted
+                by_lower[name.lower()] = name
         columns = {name.lower() for name in correlation_context(spec)} | {"time"}
         for template, what in ((summary, "summary"), *((v, "context value") for v in context.values())):
             if unbalanced_braces(template):
@@ -2548,10 +2555,18 @@ class DatabricksBackend(TextQueryBackend):
         pairs = [(n, label) for base_id, label in zip(correlation["base_ids"], correlation["labels"], strict=True)
                  for n in base_names.get(base_id, [])]
         names = [n for n, _ in pairs]
+        parent = self._correlation_rules[envelope["report_key"]]
+        unnamed = [ref.rule.title for ref in parent.referenced_rules
+                   if self._base_rule_key(ref.rule) not in base_names]
+        # A missing child correlation fails the parent; so does any missing rule of a temporal one.
+        temporal = parent.type in (SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.TEMPORAL_ORDERED)
+        missing_children = [ref.rule.title for ref in parent.referenced_rules
+                            if isinstance(ref.rule, SigmaCorrelationRule)
+                            and self._base_rule_key(ref.rule) not in base_names]
         catalog, schema = (self.catalog_name or "").strip(), (self.schema_name or "").strip()
         reason: Optional[str] = None
-        if not names:
-            reason = "no converted base rules"
+        if not names or missing_children or (temporal and unnamed):
+            reason = "no converted base rules" + (f": {', '.join(unnamed)}" if unnamed else "")
         else:
             batch = envelope["doc"]["batch"]["sql"]
             qualified = [sql_string_literal(f"{catalog}.{schema}.{n}") for n in names]
@@ -2566,10 +2581,6 @@ class DatabricksBackend(TextQueryBackend):
         if reason is None:
             missing = [f"{ref.rule.title} ({profile})" for ref in self._correlation_rules[key].referenced_rules
                        for profile in self._report.failed_profiles(ref.rule)]
-            # A failed child correlation has no profile results and no name.
-            missing += [f"{ref.rule.title} (correlation)" for ref in self._correlation_rules[key].referenced_rules
-                        if isinstance(ref.rule, SigmaCorrelationRule)
-                        and self._base_rule_key(ref.rule) not in base_names]
             if missing:
                 self._report.add_note(key, f"base rules missing for: {', '.join(missing)}")
             return True

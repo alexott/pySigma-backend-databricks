@@ -235,19 +235,22 @@ def chain_depth(rule: SigmaCorrelationRule, _path: Tuple[int, ...] = ()) -> int:
 def chain_context(child: SigmaCorrelationRule, child_spec: CorrelationSpec) -> Dict[str, str]:
     """Context entries a correlation needs so that the correlations over it can read its signals.
 
-    Each key the parents use must be an output column of ``child``; raises ValueError otherwise.
+    Only keys that are output columns of ``child`` are included; a parent whose key isn't one
+    fails on its own (``check_chain_keys``).
     """
     columns = {name.lower() for name in correlation_context(child_spec)}
-    titles = ", ".join(sorted({str(c.title) for c in getattr(child, "_backreferences", [])}))
-    entries: Dict[str, str] = {}
-    for key, field in correlation_keys(child).items():
-        column = context_key(field)
-        if column.lower() not in columns:
+    return {key: f"{{{context_key(field)}}}" for key, field in correlation_keys(child).items()
+            if context_key(field).lower() in columns}
+
+
+def check_chain_keys(parent: SigmaCorrelationRule, child: SigmaCorrelationRule, child_spec: CorrelationSpec) -> None:
+    """Raise ValueError when a key ``parent`` uses is not an output column of its child ``child``."""
+    columns = {name.lower() for name in correlation_context(child_spec)}
+    for field in correlation_keys(child, only=parent).values():
+        if context_key(field).lower() not in columns:
             raise ValueError(
-                f"correlation {titles}: key {field} is not an output column of correlation {child.title} "
+                f"key {field} is not an output column of correlation {child.title} "
                 f"(columns: {', '.join(sorted(columns))})")
-        entries[key] = f"{{{column}}}"
-    return entries
 
 
 def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
@@ -313,8 +316,8 @@ def _refers_to(ref: SigmaRuleReference, rule: SigmaRule) -> bool:
     )
 
 
-def correlation_keys(rule: SigmaRule) -> Dict[str, str]:
-    """Map each context key used by correlations over ``rule`` to the Sigma field of this rule."""
+def correlation_keys(rule: SigmaRule, only: Optional[SigmaCorrelationRule] = None) -> Dict[str, str]:
+    """Map each context key used by correlations over ``rule`` (just ``only`` when given) to its Sigma field."""
     keys: Dict[str, str] = {}
     by_lower: Dict[str, str] = {}  # column names are case-insensitive in Spark
 
@@ -329,7 +332,7 @@ def correlation_keys(rule: SigmaRule) -> Dict[str, str]:
 
     seen = set()
     for corr in getattr(rule, "_backreferences", []):
-        if id(corr) in seen:
+        if id(corr) in seen or (only is not None and corr is not only):
             continue
         seen.add(id(corr))
         names = list(corr.group_by or [])

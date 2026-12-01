@@ -783,15 +783,36 @@ def test_chain_context_clash_with_override_fails():
     assert record["status"] == "failed" and "clashes with" in record["reason"]
 
 
-def test_chain_key_not_output_column_fails():
+def test_chain_key_not_output_column_fails_parent_only():
     text = BRUTE_FORCE.replace("userIdentity.arn", "eventName")
     b = backend(collect_errors=True)
     b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + MANY_FAILED_LOGINS + text), "lakewatch")
-    # The child reports it: the parents' keys are columns it must provide.
-    record = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
+    assert {str(r.title) for r, _ in b.errors} == {"Brute Force"}
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
     assert record["status"] == "failed"
-    assert ("correlation Brute Force: key eventName is not an output column of correlation Many Failed Logins"
-            in record["reason"])
+    assert "key eventName is not an output column of correlation Many Failed Logins" in record["reason"]
+    child = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
+    assert child["status"] == "converted"
+
+
+def test_chain_override_context_clash_is_case_insensitive():
+    text = MANY_FAILED_LOGINS.replace("status: test", "status: test\nlakewatch:\n    context: {useridentity_arn: x}")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + text + BRUTE_FORCE), "lakewatch")
+    assert {str(r.title) for r, _ in b.errors} == {"Many Failed Logins", "Brute Force"}
+    assert "clashes with correlation key userIdentity_arn" in str(b.errors[0][1])
+
+
+def test_chain_child_with_two_parents_gets_union_of_keys():
+    child = MANY_FAILED_LOGINS.replace(
+        "        - userIdentity.arn\n", "        - userIdentity.arn\n        - eventName\n").replace(
+        "status: test", "status: test\nlakewatch:\n    context: {n: '{event_count}'}")
+    other = BRUTE_FORCE.replace("userIdentity.arn", "eventName").replace(
+        "5f1b9c8e-3333-4a2b-8c3d-000000000004", "5f1b9c8e-3333-4a2b-8c3d-000000000099").replace(
+        "title: Brute Force", "title: Brute Force 2").replace("name: brute_force", "name: brute_force_2")
+    docs = _docs(backend(), FAILED_LOGIN + SUCCESSFUL_LOGIN + child + BRUTE_FORCE + other)
+    context = _by_name(docs, "many_failed_logins")["output"]["context"]
+    assert context == {"n": "{event_count}", "userIdentity_arn": "{userIdentity_arn}", "eventName": "{eventName}"}
 
 
 REPEATED = """
@@ -838,23 +859,31 @@ def test_chain_failed_child():
     b = backend(collect_errors=True)
     out = b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + text + BRUTE_FORCE), "lakewatch")
     names = [d["rule_name"] for d in yaml.safe_load_all(out) if d]
-    assert "many_failed_logins" not in names
-    reasons = {r["title"]: r.get("reason", "") for r in b.last_report["rules"]}
-    assert "nope" in reasons["Many Failed Logins"]
-    assert len(b.errors) >= 1
+    assert "many_failed_logins" not in names and "brute_force" not in names
+    assert {str(r.title) for r, _ in b.errors} == {"Many Failed Logins", "Brute Force"}
     parent = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
-    assert parent["results"][0]["note"] == "base rules missing for: Many Failed Logins (correlation)"
+    assert parent["status"] == "failed"
+    assert "no converted base rules: Many Failed Logins" in parent["reason"]
 
 
 def test_chain_failed_child_only_ref_fails_parent():
     text = MANY_FAILED_LOGINS.replace("status: test", "status: test\nlakewatch:\n    summary: 'x {nope}'")
-    top = TOP.replace("- repeated_bursts", "- repeated_bursts").replace("        - successful_login\n",
-                                                                       "        - many_failed_logins\n")
+    top = TOP.replace("        - successful_login\n", "        - many_failed_logins\n")
     b = backend(collect_errors=True)
     b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + text + REPEATED + top), "lakewatch")
     reasons = {r["title"]: r.get("reason", "") for r in b.last_report["rules"]}
     assert "no converted base rules" in reasons["Repeated Bursts"]
-    assert len(b.errors) >= 2
+    assert {str(r.title) for r, _ in b.errors} == {"Many Failed Logins", "Repeated Bursts", "Brute Force"}
+
+
+def test_temporal_over_unconverted_base_rule_fails():
+    unmatched = SUCCESSFUL_LOGIN.replace("product: aws\n    service: cloudtrail", "product: nosuchproduct")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + unmatched + BRUTE_FORCE.replace(
+        "- many_failed_logins", "- failed_login")), "lakewatch")
+    assert {str(r.title) for r, _ in b.errors} == {"Successful Login", "Brute Force"}
+    parent = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
+    assert parent["status"] == "failed" and "no converted base rules: Successful Login" in parent["reason"]
 
 
 def test_chain_cycle_fails():
