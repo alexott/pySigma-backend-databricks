@@ -171,12 +171,14 @@ over signals, as Lakewatch correlations do:
 * Each `group-by` and value field becomes a context key of the base rule, with the characters
   outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`). The key is
   filled from the select column `sigma_corr_<key>`. An alias adds a key with the alias name, and the
-  correlation groups by it. A key that clashes with a context or `select` entry of an override is an
-  error.
+  correlation groups by it. For a base rule, a key that clashes with a context or `select` entry
+  of its own override is an error.
 * The correlation's `extend_lookback` is the timespan plus the schedule, or `-O extend_lookback`
-  when that is larger. Its alert summary is `<title> by {keys}`. The `default` entry of the
-  overrides file for the correlation id and the `lakewatch:` attribute can change the summary and
-  context. A `select` override is an error.
+  when that is larger. Its alert summary is `<title> by {keys}`. Only the `default` entry of
+  the overrides file for the correlation id and the `lakewatch:` attribute apply, and they can change
+  the summary and context. Entries scoped to a profile for that id are ignored, with a `UserWarning`
+  that names them. A `select` override on a correlation is an error (this is separate from the
+  base-rule clash rule above).
 
 Converted from a `value_count` correlation with `-O parsers=aws_cloudtrail` (trimmed):
 

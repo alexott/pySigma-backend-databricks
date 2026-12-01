@@ -133,6 +133,9 @@ rules:
   mode`, or `no converted base rules`. In `content_pack` and OCSF mode, a base rule with
   `generate: false` is `skipped` with the reason `referenced by a correlation rule (content_pack)`
   or `referenced by a correlation rule (OCSF mode)`.
+  A correlation takes overrides only from the `default` entry of the overrides file and the
+  `lakewatch:` attribute. Entries scoped to a profile for its id are ignored, with a `UserWarning`
+  that names them. A `select` override fails the correlation.
 * **`results`**: one per selected profile, in conversion order (`profile` is `null` in OCSF mode).
   `rule_names` are the final names after de-duplication.
 * **`fields`**: for each field of the rule's detection items, in first-use order, the profile
