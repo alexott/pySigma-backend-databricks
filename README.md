@@ -171,12 +171,16 @@ over signals, as Lakewatch correlations do:
   SECONDS PRECEDING AND CURRENT ROW`), so a burst is found wherever it starts. The condition
   (`gt`, `gte`, `lt`, `lte`, `eq`, `neq`) is checked on each window, and the matching windows are
   reduced to one row per group: `window_start` is the earliest signal of a matching window and
-  `window_end` the latest matching signal. The `timespan` can be given in seconds (`30s`).
+  `window_end` the latest matching signal. When a group matches several times in one run,
+  `window_start` and `window_end` span from its first to its last matching signal, which can be
+  longer than `timespan`, and `event_count` and `value_count` are the largest values among the
+  matching windows. The `timespan` can be given in seconds (`30s`).
 * A `value_count` counts the distinct values of its `field`. With a list of fields it counts the
   distinct combinations (`size(collect_set(struct(f1, f2)))`), and every field becomes a context key.
-* `lt`, `lte` and `neq` conditions convert with a `UserWarning` (also in the report's result
-  `warnings`): a window with few signals exists around almost any signal, so such a rule can match
-  much more than intended.
+* `lt`, `lte`, `neq` and `eq` conditions convert with a `UserWarning` (also in the report's result
+  `warnings`): a window with few signals exists around almost any signal, and the count of a
+  sliding window climbs one signal at a time through a burst, so `eq: 5` fires for any group with
+  at least 5 signals in the timespan. Such a rule can match much more than intended.
 * Each `group-by` and value field becomes a context key of the base rule, with the characters
   outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`) and a `_`
   prefix when it starts with a digit. The key is filled from the select column `sigma_corr_<key>`.

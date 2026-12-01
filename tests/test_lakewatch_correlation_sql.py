@@ -96,9 +96,12 @@ def test_sub_minute_timespan_sql():
 def test_condition_warning():
     assert condition_warning(VC) is None
     assert condition_warning(CorrelationSpec("event_count", (), (), ">", 3, 60, "X")) is None
-    for op in ("<", "<=", "<>"):
+    for op in ("<", "<=", "<>", "="):
         message = condition_warning(CorrelationSpec("event_count", (), (), op, 3, 60, "X"))
-        assert message == f"correlation X: condition {op} 3 on a sliding window can match far more than intended"
+        assert message == (f"correlation X: condition event_count {op} 3 on a sliding window "
+                           "can match far more than intended")
+    message = condition_warning(CorrelationSpec("value_count", (), ("v",), "=", 5, 60, "Y"))
+    assert message == "correlation Y: condition value_count = 5 on a sliding window can match far more than intended"
 
 
 def test_output_helpers():
@@ -178,7 +181,7 @@ def test_spec_seconds_and_neq():
     spec = spec_from_rule(corr)
     assert (spec.seconds, spec.op, spec.threshold) == (10, "<>", 4)
     assert condition_warning(spec) == (
-        "correlation C: condition <> 4 on a sliding window can match far more than intended")
+        "correlation C: condition value_count <> 4 on a sliding window can match far more than intended")
     spec = spec_from_rule(_load(BASE, _corr("C", cond="lt: 2"))[1])
     assert spec.op == "<" and condition_warning(spec)
 

@@ -146,15 +146,17 @@ _OPS = {
     SigmaCorrelationConditionOperator.EQ: "=",
     SigmaCorrelationConditionOperator.NEQ: "<>",
 }
-# Conditions that a window with few signals meets: one exists around almost any signal.
-_LOW_OPS = frozenset({"<", "<=", "<>"})
+# Conditions that a sliding window meets too easily: a window with few signals exists around
+# almost any signal (<, <=, <>), and the trailing count climbs one signal at a time through a
+# burst, so = behaves almost like >=.
+_LOW_OPS = frozenset({"<", "<=", "<>", "="})
 
 
 def condition_warning(spec: CorrelationSpec) -> Optional[str]:
-    """Return a warning for conditions (``<``, ``<=``, ``<>``) that a sliding window meets too easily."""
+    """Return a warning for conditions (``<``, ``<=``, ``<>``, ``=``) that a sliding window meets too easily."""
     if spec.op not in _LOW_OPS:
         return None
-    return (f"correlation {spec.title}: condition {spec.op} {spec.threshold} on a sliding window "
+    return (f"correlation {spec.title}: condition {spec.kind} {spec.op} {spec.threshold} on a sliding window "
             "can match far more than intended")
 
 

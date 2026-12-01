@@ -563,12 +563,14 @@ def test_list_field_converts():
     assert "size(collect_set(struct(`eventName`, `sourceIPAddress`)) OVER g) AS value_count" in sql
 
 
-@pytest.mark.parametrize("cond, op", [("neq: 15", "<>"), ("lt: 15", "<"), ("lte: 15", "<=")])
+@pytest.mark.parametrize("cond, op", [("neq: 15", "<>"), ("lt: 15", "<"), ("lte: 15", "<="),
+                                      ("eq: 15", "=")])
 def test_low_condition_converts_with_warning(cond, op):
     text = BASE + CORR.replace("gte: 15", cond)
     b, (_, corr), caught = _convert_recording(text, collect_errors=True)
     assert f"WHERE value_count {op} 15" in corr["batch"]["sql"]["query"]
-    message = f"correlation Denied Sweep: condition {op} 15 on a sliding window can match far more than intended"
+    message = (f"correlation Denied Sweep: condition value_count {op} 15 on a sliding window "
+               "can match far more than intended")
     assert caught.count(message) == 1
     record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
     assert record["status"] == "converted"
