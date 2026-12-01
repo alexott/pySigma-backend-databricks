@@ -84,8 +84,7 @@ def rule_label(rule: SigmaRuleBase) -> str:
     return rule.name or str(rule.id)
 
 
-def _sig_cte(spec: CorrelationSpec, signals_table: str, rule_names: str, rule_labels: str,
-             drop_null_keys: bool = False) -> List[str]:
+def _sig_cte(spec: CorrelationSpec, signals_table: str, rule_names: str, rule_labels: str) -> List[str]:
     """Lines of the ``sig`` CTE: the signals of the referenced rules with the key columns extracted."""
     extracted = list(dict.fromkeys([*spec.keys, *spec.value_keys]))
     numeric = spec.kind in NUMERIC_KINDS
@@ -95,8 +94,6 @@ def _sig_cte(spec: CorrelationSpec, signals_table: str, rule_names: str, rule_la
         f"try_cast(get_json_object(context, '$.{k}') AS DOUBLE) AS `{k}`" if numeric and k in spec.value_keys
         else f"get_json_object(context, '$.{k}') AS `{k}`" for k in extracted]
     where = f"WHERE IN_TIMERANGE(event_time) AND rule_name IN ({rule_names})"
-    if drop_null_keys:
-        where += "".join(f" AND `{k}` IS NOT NULL" for k in extracted)
     return ["WITH sig AS (", f"SELECT DISTINCT {', '.join(columns)}", f"FROM {signals_table}", where, "),"]
 
 
@@ -112,18 +109,21 @@ def build_ordered_sql(spec: CorrelationSpec, signals_table: str, rule_names: str
     key_list = "".join(f"{k}, " for k in keys)
     partition = f"PARTITION BY {', '.join(keys)} " if keys else ""
     seconds = spec.seconds
-    lines = _sig_cte(spec, signals_table, rule_names, rule_labels, drop_null_keys=True)
+    lines = _sig_cte(spec, signals_table, rule_names, rule_labels)
+    not_null = "".join(f" AND {k} IS NOT NULL" for k in keys)
 
     def label(i: int) -> str:
         return spec.refs[i].replace("'", "''")
 
-    steps = [f"s1 AS (SELECT {key_list}event_time, event_time AS start FROM sig WHERE sigma_rule = '{label(0)}')"]
+    steps = [f"s1 AS (SELECT {key_list}event_time, event_time AS start FROM sig "
+             f"WHERE sigma_rule = '{label(0)}'{not_null})"]
     for i in range(2, len(spec.refs) + 1):
         end = "INTERVAL 1 MICROSECOND PRECEDING" if spec.refs[i - 1] == spec.refs[i - 2] else "CURRENT ROW"
         steps.append(
             f"u{i} AS (SELECT {key_list}event_time, start, false AS is_new FROM s{i - 1}\n"
             f"UNION ALL\n"
-            f"SELECT {key_list}event_time, NULL AS start, true AS is_new FROM sig WHERE sigma_rule = '{label(i - 1)}')")
+            f"SELECT {key_list}event_time, NULL AS start, true AS is_new FROM sig "
+            f"WHERE sigma_rule = '{label(i - 1)}'{not_null})")
         steps.append(
             f"c{i} AS (SELECT *, max(start) OVER ({partition}ORDER BY event_time "
             f"RANGE BETWEEN INTERVAL {seconds} SECONDS PRECEDING AND {end}) AS prev_start FROM u{i})")

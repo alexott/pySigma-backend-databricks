@@ -494,10 +494,13 @@ def test_ordered_sql_two_steps():
                  "max(start) OVER (PARTITION BY `User` ORDER BY event_time "
                  "RANGE BETWEEN INTERVAL 3600 SECONDS PRECEDING AND CURRENT ROW) AS prev_start",
                  "prev_start >= event_time - INTERVAL 3600 SECONDS", "FROM s2", "'a, b' AS rules",
-                 "sigma_rule = 'a'", "sigma_rule = 'b'", "`User` IS NOT NULL", f"rule_name IN ({RULE_NAMES_MARKER})",
+                 "sigma_rule = 'a' AND `User` IS NOT NULL", "sigma_rule = 'b' AND `User` IS NOT NULL",
+                 f"rule_name IN ({RULE_NAMES_MARKER})",
                  f"CASE rule_name {SIGMA_RULE_MARKER} END AS sigma_rule", "GROUP BY `User`", "HAVING count(*) > 0"):
         assert part in sql, part
     assert "s3" not in sql
+    sig_where = sql[sql.index("FROM t\nWHERE"):sql.index("),\ns1")]
+    assert "IS NOT NULL" not in sig_where
     assert list(correlation_context(OO)) == ["User", "window_start", "window_end", "rules"]
     assert condition_warning(OO) is None
 
@@ -513,12 +516,10 @@ def test_ordered_sql_three_steps_no_group_by():
 def test_ordered_sql_repeated_rule():
     spec = CorrelationSpec("temporal_ordered", ("User",), (), ">=", 3, 60, "O", refs=("a", "a", "b"))
     sql = build_sql(spec, "t")
-    frame = "RANGE BETWEEN INTERVAL 60 SECONDS PRECEDING AND {} ) AS prev_start"
     c2 = sql[sql.index("c2 AS ("):sql.index("s2 AS (")]
     c3 = sql[sql.index("c3 AS ("):sql.index("s3 AS (")]
     assert "AND INTERVAL 1 MICROSECOND PRECEDING)" in c2
     assert "AND CURRENT ROW)" in c3 and "MICROSECOND" not in c3
-    assert frame  # shape documented above
 
 
 @pytest.mark.parametrize("cond,message", [
