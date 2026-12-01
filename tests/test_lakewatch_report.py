@@ -374,14 +374,16 @@ correlation:
 """
 
 
-def test_report_base_rule_of_correlation_is_skipped():
+def test_report_base_rule_of_correlation_is_converted():
     backend = _backend(SYSMON, collect_errors=True)
     _convert_lw(backend, CORR_TEXT)
     base = next(r for r in backend.last_report["rules"] if r["title"] == "Base")
-    assert base["status"] == "skipped"
-    assert base["reason"] == "referenced by a correlation rule"
-    assert base["results"][0]["status"] == "skipped"
-    assert backend.last_report["summary"]["skipped"] == 1
+    assert base["status"] == "converted"
+    assert base["reason"] is None
+    assert base["results"][0]["status"] == "converted"
+    assert base["results"][0]["rule_names"]
+    assert base["results"][0]["note"].startswith("signals only")
+    assert backend.last_report["summary"]["skipped"] == 0
 
 
 def test_last_report_is_none_after_aborted_run():

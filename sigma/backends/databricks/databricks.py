@@ -53,6 +53,7 @@ from sigma.types import (
 
 from .field_paths import FieldPath, UnknownFieldError, resolve_schema_path, split_join_field_name
 from .json_text import json_escape_string, looks_like_json
+from .lakewatch_correlation import SUPPRESS_UNTIL, correlation_keys, duration_seconds, format_duration
 from .lakewatch_maps import (
     SEVERITY_MAP,
     V2_DESCRIPTION_MAX_LEN,
@@ -94,9 +95,6 @@ if TYPE_CHECKING:  # pragma: no cover
 # Type of a Windows EventData-style VARIANT: a list of {_Name, _VALUE} elements.
 _NAMED_ENTRY_TYPE = "ARRAY<STRUCT<_Name: STRING, _VALUE: STRING>>"
 _NAMED_OBJECT_TYPE = "STRUCT<_Name: STRING, _VALUE: STRING>"
-
-REFERENCED_REASON = "referenced by a correlation rule"
-
 
 class LakewatchConversionError(SigmaConversionError):
     """Conversion error of the Lakewatch v2 parsed-table mode.
@@ -532,6 +530,8 @@ class DatabricksBackend(TextQueryBackend):
         self._current_rule = rule
         self._atoms = {}
         self._current_format = output_format or self.default_format
+        # Lakewatch base rules of correlations are finalized into their own (signal) rules.
+        self.finalize_correlation_subqueries = self._current_format == "lakewatch"
         if self._parsed_mode(self._current_format):
             return self._convert_rule_parsed(rule, self._current_format, args, kwargs)
         if self._current_format != "lakewatch":
@@ -546,7 +546,9 @@ class DatabricksBackend(TextQueryBackend):
         finally:
             self._current_report_key = None
         self._record_errors(result, rule, first_error)
-        self._mark_referenced(key, rule, queries)
+        if not queries and not rule._output:
+            # Correlations need parsed mode; a signal-only base rule has no OCSF-mode output.
+            self._report.mark_skipped(key, "referenced by a correlation rule (OCSF mode)")
         return queries
 
     def convert_correlation_rule(self, rule, output_format=None, method=None, callback=None):
@@ -586,11 +588,6 @@ class DatabricksBackend(TextQueryBackend):
         finally:
             warnings.showwarning = previous
             result["approximate"] = self._result_approximate
-
-    def _mark_referenced(self, key: str, rule: Any, queries: Sequence[Any]) -> None:
-        """Skip the result of a rule that only a correlation rule references (no output of its own)."""
-        if not queries and not getattr(rule, "_output", True):
-            self._report.mark_skipped(key, REFERENCED_REASON)
 
     def _record_errors(self, result: Dict[str, Any], rule: SigmaRule, first_error: int) -> None:
         """Fail the result with the first error collected since ``first_error``."""
@@ -1522,7 +1519,7 @@ class DatabricksBackend(TextQueryBackend):
             "errors", "collect_errors", "_selected", "_converted_ids", "_report", "last_report",
             "_current_profile", "_current_block", "_current_raw", "_current_undeclared",
             "_current_rule", "_current_format", "_current_report_key", "_raw_warned", "_errors_start",
-            "_overrides_file", "_discovering", "_current_pruned")}
+            "_overrides_file", "_discovering", "_current_pruned", "finalize_correlation_subqueries")}
         saved["last_processing_pipeline"] = getattr(self, "last_processing_pipeline", None)
         entries: List[Dict[str, Any]] = []
         try:
@@ -1541,12 +1538,6 @@ class DatabricksBackend(TextQueryBackend):
                     continue
                 ls = rule.logsource
                 entry["logsource"] = {"product": ls.product, "category": ls.category, "service": ls.service}
-                if not rule._output:
-                    entry["convertible"] = []
-                    entry["not_convertible"] = {}
-                    entry["note"] = REFERENCED_REASON
-                    entries.append(entry)
-                    continue
                 convertible: List[str] = []
                 failed: Dict[str, str] = {}
                 for profile, schema in profiles:
@@ -1586,6 +1577,7 @@ class DatabricksBackend(TextQueryBackend):
         self.errors = []
         self._current_rule = rule
         self._current_format = "lakewatch"
+        self.finalize_correlation_subqueries = True
         try:
             with warnings.catch_warnings(record=True):
                 warnings.simplefilter("always")
@@ -1699,13 +1691,16 @@ class DatabricksBackend(TextQueryBackend):
         try:
             with self._recording_warnings(result):
                 converted = super().convert_rule(rule_copy, *args, **kwargs)
+                if output_format == "lakewatch" and not rule_copy._output and len(self.errors) == first_error:
+                    # pySigma returns nothing for a generate: false base rule; it still writes signals.
+                    converted = rule_copy.get_conversion_result()
+                    result["note"] = "signals only: suppressed, feeds a correlation rule (generate: false)"
                 if self._current_pruned and len(self.errors) == first_error:
                     self._warn(
                         f"unsupported field(s) {', '.join(self._current_pruned)} dropped; the rule is narrower "
                         "than written (-O prune_unsupported=false to fail instead)",
                         LakewatchPrunedWarning)
                     result["pruned"] = list(self._current_pruned)
-            self._mark_referenced(key, rule, converted)
             return converted
         except LakewatchConversionError as error:
             if error.rule is rule_copy:
@@ -2091,12 +2086,15 @@ class DatabricksBackend(TextQueryBackend):
         select_list = "*"
         summary = rule.title
         context: Optional[Dict[str, str]] = None
+        default_context = True
+        keys: Dict[str, str] = {}
         if self._current_profile is not None:
             profile = self._current_profile[0]
             chosen = self._output_settings(rule, profile.profile)
-            select = chosen.select or {}
+            default_context = chosen.context is None
+            keys = self._correlation_keys(rule)
+            select, context = self._merge_correlation_keys(keys, chosen.select or {}, chosen.context)
             select_list = self._select_list(select)
-            context = chosen.context
             if chosen.summary is not None:
                 summary = chosen.summary
             elif profile.entity:
@@ -2141,16 +2139,74 @@ class DatabricksBackend(TextQueryBackend):
         if self.extend_lookback:
             doc["timerange"] = {"extend_lookback": self.extend_lookback}
         doc["batch"] = {"sql": {"query": sql}}
+        if keys:
+            # Overlapping runs must not write the same signal twice (it would inflate the counts).
+            doc["deduplication"] = "DEDUPLICATION_ENABLED"
+            doc["deduplication_time_window"] = format_duration(
+                duration_seconds(self.schedule) + duration_seconds(self.extend_lookback or "0s"))
+        if self._current_profile is not None and not rule._output:
+            # generate: false: the rule writes signals for its correlations but opens no alerts.
+            doc["suppress_until_time"] = SUPPRESS_UNTIL
         output: Dict[str, Any] = {"summary": summary}
         if context is not None:
             output["context"] = context
         output["event_time_column"] = "time"
-        output["default_context"] = context is None
+        output["default_context"] = default_context
         doc["output"] = output
         mitre = build_mitre_mapping(rule)
         if mitre:
             doc["mitre"] = mitre
         return rule_status, sql, doc
+
+    @staticmethod
+    def _correlation_titles(rule: SigmaRule) -> str:
+        """Titles of the correlation rules that reference ``rule``, for error messages."""
+        return ", ".join(sorted({str(c.title) for c in getattr(rule, "_backreferences", [])}))
+
+    def _correlation_keys(self, rule: SigmaRule) -> Dict[str, str]:
+        """Context keys of the correlations over ``rule`` (``{}`` for an unreferenced rule)."""
+        if not getattr(rule, "_backreferences", None):
+            return {}
+        try:
+            return correlation_keys(rule)
+        except ValueError as e:
+            raise self._parsed_error(f"correlation {self._correlation_titles(rule)}: {e}") from None
+
+    def _merge_correlation_keys(self, keys: Mapping[str, str], select: Mapping[str, str],
+                                context: Optional[Mapping[str, str]]
+                                ) -> Tuple[Dict[str, str], Optional[Dict[str, str]]]:
+        """Add ``sigma_corr_<key>`` select entries and ``<key>`` context entries to the overrides.
+
+        Each field is resolved like an override select value; an override entry with the same
+        name and another value is an error.
+        """
+        from sigma.pipelines.databricks.lakewatch.profile import OUTPUT_IDENTIFIER
+
+        merged_select = dict(select)
+        merged_context = dict(context) if context is not None else None
+        if not keys:
+            return merged_select, merged_context
+        assert self._current_rule is not None
+        titles = self._correlation_titles(self._current_rule)
+        merged_context = merged_context if merged_context is not None else {}
+        for key, field in keys.items():
+            column = f"sigma_corr_{key}"
+            if not OUTPUT_IDENTIFIER.match(field):
+                raise self._parsed_error(f"correlation {titles}: field {field} is not a Sigma field or a schema path")
+            try:
+                self._resolve_output_expr(field)
+            except LakewatchConversionError as e:
+                raise self._parsed_error(f"correlation {titles}: {e.reason}") from None
+            placeholder = f"{{{column}}}"
+            for name, existing, wanted in ((column, select.get(column), field),
+                                           (key, merged_context.get(key), placeholder)):
+                if existing is not None and existing != wanted:
+                    raise self._parsed_error(
+                        f"override {name} ({existing}) clashes with correlation key {key} "
+                        f"of correlation {titles}")
+            merged_select[column] = field
+            merged_context[key] = placeholder
+        return merged_select, merged_context
 
     def _workspace_document(self, core: Dict[str, Any]) -> Dict[str, Any]:
         """Build the flat Lakewatch API rule: catalog and schema first, scheduling and batch settings."""

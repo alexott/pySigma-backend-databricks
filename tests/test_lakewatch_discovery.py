@@ -237,9 +237,9 @@ correlation:
 """
     report = DatabricksBackend().discover_parsers(_rules(text))
     base = next(e for e in report["rules"] if e["title"] == "Base")
-    assert base["note"] == "referenced by a correlation rule"
-    assert base["convertible"] == []
-    assert base["not_convertible"] == {}
+    # A base rule is tried against the profiles like any rule (it writes signals).
+    assert SYSMON in base["convertible"]
+    assert "note" not in base
 
 
 def test_discovery_does_not_require_warehouse():

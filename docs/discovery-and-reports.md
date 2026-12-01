@@ -43,7 +43,7 @@ summary:
   with the reason, such as `query is <n> bytes, over the Lakewatch limit of 65536 bytes`.
 * A rule with no matching profile gets `note: no profile matches the logsource`. A correlation
   rule gets `note: correlation rules are not supported`. A base rule that a correlation rule
-  references gets `note: referenced by a correlation rule`. A rule with Sigma status `deprecated`
+  references is tried against the profiles like any other rule. A rule with Sigma status `deprecated`
   or `unsupported` gets `note: status <status> (would be skipped)`: its lists still show, but it
   counts toward neither `convertible_rules` nor `suggested_option`.
 * `summary.convertible_rules` counts the rules per profile. `failure_reasons` has the most
@@ -120,8 +120,9 @@ rules:
   `status` is `converted` if any result converted. Otherwise it's `skipped` (Sigma status
   `deprecated` or `unsupported`, or every query empty: the reasons are `status deprecated`,
   `status unsupported` and `empty query`), or else `failed` with the error text as `reason`. A
-  base rule that only a correlation rule references makes no query of its own: it is `skipped`
-  with reason `referenced by a correlation rule`. A correlation rule (with `-s`) is reported as
+  base rule that a correlation rule references is converted into a rule that writes signals; when
+  the correlation has `generate: false` it is suppressed (no alerts) and its result has a `note`
+  starting with `signals only`. A correlation rule (with `-s`) is reported as
   `failed` with the reason `correlation rules not supported by the lakewatch format (rule '<title>')`
   and a `null` logsource.
 * **`results`**: one per selected profile, in conversion order (`profile` is `null` in OCSF mode).
