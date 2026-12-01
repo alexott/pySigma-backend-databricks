@@ -260,7 +260,7 @@ correlation:
     corr = next(r for r in report["rules"] if r["title"] == "Corr")
     assert corr["status"] == "failed"
     assert corr["reason"] == ("correlation type temporal_ordered not supported by the lakewatch format "
-                              "(supported: event_count, value_count, temporal) (rule 'Corr')")
+                              "(supported: event_count, value_count, temporal, value_sum, value_avg) (rule 'Corr')")
     assert corr["logsource"] is None
     assert corr["results"] == []
     assert report["summary"]["by_logsource"]["correlation"]["failed"] == 1

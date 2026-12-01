@@ -219,7 +219,7 @@ def test_spec_rejects_unsupported_type_and_chains():
     with pytest.raises(
         ValueError,
         match=r"correlation type temporal_ordered not supported by the lakewatch format "
-        r"\(supported: event_count, value_count, temporal\)",
+        r"\(supported: event_count, value_count, temporal, value_sum, value_avg\)",
     ):
         spec_from_rule(rules[2])
     rules = _load(BASE, _corr("C"), _corr("Chain", ref="c"))
@@ -401,3 +401,51 @@ def test_low_temporal_condition_warns():
                                                    ref="base, other"))[2])
     assert condition_warning(spec) == (
         "correlation T: condition rule_count < 2 on a sliding window can match far more than intended")
+
+
+def test_value_sum_sql():
+    spec = CorrelationSpec("value_sum", ("userIdentity_arn",), ("bytes",), ">", 1000000, 600, "S")
+    sql = build_sql(spec, "t")
+    assert "try_cast(get_json_object(context, '$.bytes') AS DOUBLE) AS `bytes`" in sql
+    assert "sum(`bytes`) OVER g AS value_sum" in sql
+    assert "max(value_sum) AS value_sum" in sql
+    assert "WHERE value_sum > 1000000" in sql
+    assert "`bytes` IS NOT NULL" in sql
+    assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
+
+
+def test_value_avg_sql():
+    sql = build_sql(CorrelationSpec("value_avg", (), ("bytes",), ">", 500, 600, "A"), "t")
+    assert "avg(`bytes`) OVER g AS value_avg" in sql
+    assert "max(value_avg) AS value_avg" in sql
+    assert "WHERE value_avg > 500" in sql
+
+
+@pytest.mark.parametrize("rtype", ["value_sum", "value_avg"])
+@pytest.mark.parametrize("field,message", [
+    ("[a, b]", "{t} takes one field, not a list"),
+])
+def test_spec_value_sum_requires_one_field(rtype, field, message):
+    corr = _load(BASE, _corr("C", rtype=rtype, field=field, cond="gt: 5"))[1]
+    with pytest.raises(ValueError, match=message.format(t=rtype)):
+        spec_from_rule(corr)
+
+
+def test_spec_value_sum_ok():
+    corr = _load(BASE, _corr("C", rtype="value_sum", field="bytes", cond="gt: 5"))[1]
+    spec = spec_from_rule(corr)
+    assert (spec.kind, spec.value_keys, spec.op, spec.threshold) == ("value_sum", ("bytes",), ">", 5)
+    assert list(correlation_context(spec)) == [
+        "userIdentity_arn", "event_count", "value_sum", "window_start", "window_end", "rules"]
+
+
+def test_condition_warning_value_types():
+    low = {"value_sum": "correlation S: condition value_sum < 5 on a sliding window can match far more than intended"}
+    assert condition_warning(CorrelationSpec("value_sum", (), ("b",), "<", 5, 60, "S")) == low["value_sum"]
+    assert condition_warning(CorrelationSpec("value_avg", (), ("b",), "<", 5, 60, "S")) is None
+
+
+@pytest.mark.parametrize("rtype", ["value_sum", "value_avg"])
+def test_numeric_type_without_field_rejected_by_pysigma(rtype):
+    with pytest.raises(Exception, match="without field reference"):
+        _load(BASE, _corr("C", rtype=rtype, field=None, cond="gt: 5"))

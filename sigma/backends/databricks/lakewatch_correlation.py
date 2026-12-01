@@ -32,6 +32,9 @@ RESERVED_COLUMNS = frozenset({
     "window_rules", "g", "window", "rule_count", "value_sum", "value_avg", "value_percentile", "value_median",
     "sigma_rule", "start", "prev_start", "is_new"})
 
+# Correlation types that aggregate a numeric ``field`` (percentile and median arrive with a later task).
+NUMERIC_KINDS = ("value_sum", "value_avg", "value_percentile", "value_median")
+
 _DURATION = re.compile(r"^\s*(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?)\s*$", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -62,7 +65,7 @@ def format_duration(seconds: int) -> str:
 class CorrelationSpec:
     """A supported correlation reduced to what the SQL and output settings need."""
 
-    kind: str  # "event_count" | "value_count" | "temporal"
+    kind: str  # "event_count" | "value_count" | "temporal" | "value_sum" | "value_avg"
     keys: Tuple[str, ...]  # context keys, in group-by order
     value_keys: Tuple[str, ...]  # context keys counted for value_count, in ``field`` order
     op: str  # SQL comparison operator
@@ -92,13 +95,19 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     extracted = list(dict.fromkeys([*spec.keys, *spec.value_keys]))
     cte_columns = ["event_time", "regexp_extract(rule_name, '([^.]+)$', 1) AS rule",
                    f"CASE rule_name {rule_labels} END AS sigma_rule"]
-    cte_columns += [f"get_json_object(context, '$.{k}') AS `{k}`" for k in extracted]
+    numeric = spec.kind in NUMERIC_KINDS
+    cte_columns += [
+        f"try_cast(get_json_object(context, '$.{k}') AS DOUBLE) AS `{k}`" if numeric and k in spec.value_keys
+        else f"get_json_object(context, '$.{k}') AS `{k}`" for k in extracted]
     keys = [f"`{k}`" for k in spec.keys]
     window_columns = ["*", "count(*) OVER g AS event_count"]
     if spec.kind == "value_count":
         values = [f"`{k}`" for k in spec.value_keys]
         value = values[0] if len(values) == 1 else f"struct({', '.join(values)})"
         window_columns.append(f"size(collect_set({value}) OVER g) AS value_count")
+    if spec.kind in ("value_sum", "value_avg"):
+        function = spec.kind[len("value_"):]
+        window_columns.append(f"{function}(`{spec.value_keys[0]}`) OVER g AS {spec.kind}")
     if spec.kind == "temporal" and spec.extended is None:
         window_columns.append("size(collect_set(sigma_rule) OVER g) AS rule_count")
     window_columns += ["min(event_time) OVER g AS window_start", "collect_set(sigma_rule) OVER g AS window_rules"]
@@ -110,6 +119,8 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     select.append("max(event_count) AS event_count")
     if spec.kind == "value_count":
         select.append("max(value_count) AS value_count")
+    if spec.kind in ("value_sum", "value_avg"):
+        select.append(f"max({spec.kind}) AS {spec.kind}")
     if spec.kind == "temporal" and spec.extended is None:
         select.append("max(rule_count) AS rule_count")
     select.append("array_join(array_sort(array_distinct(flatten(collect_list(window_rules)))), ', ') AS rules")
@@ -160,8 +171,8 @@ def correlation_summary(spec: CorrelationSpec) -> str:
 def correlation_context(spec: CorrelationSpec) -> Dict[str, str]:
     """Return the alert context: each key and each aggregate column as a placeholder."""
     names = [*spec.keys, "event_count"]
-    if spec.kind == "value_count":
-        names.append("value_count")
+    if spec.kind in ("value_count", "value_sum", "value_avg"):
+        names.append(spec.kind)
     elif spec.kind == "temporal" and spec.extended is None:
         names.append("rule_count")
     names += ["window_start", "window_end", "rules"]
@@ -189,7 +200,7 @@ def condition_warning(spec: CorrelationSpec) -> Optional[str]:
     """
     if spec.negated:
         return f"correlation {spec.title}: a 'not' condition on a sliding window can match far more than intended"
-    if spec.extended is not None or spec.op not in _LOW_OPS:
+    if spec.extended is not None or spec.op not in _LOW_OPS or spec.kind == "value_avg":
         return None
     name = "rule_count" if spec.kind == "temporal" else spec.kind
     return (f"correlation {spec.title}: condition {name} {spec.op} {spec.threshold} on a sliding window "
@@ -213,10 +224,11 @@ def render_extended(node, labels: Mapping[str, str]) -> Tuple[str, bool]:
 def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     """Reduce a pySigma correlation rule to a spec, raising ValueError for unsupported ones."""
     if rule.type not in (SigmaCorrelationType.EVENT_COUNT, SigmaCorrelationType.VALUE_COUNT,
-                         SigmaCorrelationType.TEMPORAL):
+                         SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.VALUE_SUM,
+                         SigmaCorrelationType.VALUE_AVG):
         raise ValueError(
             f"correlation type {rule.type.name.lower()} not supported by the lakewatch format "
-            "(supported: event_count, value_count, temporal)"
+            "(supported: event_count, value_count, temporal, value_sum, value_avg)"
         )
     references = rule.referenced_rules
     if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in references):
@@ -230,19 +242,25 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
         extended, negated = render_extended(condition.parsed, labels)
     elif not isinstance(condition, SigmaCorrelationCondition):
         raise ValueError("extended conditions are not supported yet")
-    is_value = rule.type == SigmaCorrelationType.VALUE_COUNT
+    kind = rule.type.name.lower()
+    is_value = kind == "value_count" or kind in NUMERIC_KINDS
     keys = tuple(context_key(f) for f in rule.group_by or [])
     fieldref = condition.fieldref if is_value and extended is None and condition.fieldref else []
     fields = [fieldref] if isinstance(fieldref, str) else list(fieldref)
+    if kind in NUMERIC_KINDS:
+        if not fields:
+            raise ValueError(f"{kind} needs condition.field")
+        if not isinstance(fieldref, str):
+            raise ValueError(f"{kind} takes one field, not a list")
     value_keys = tuple(dict.fromkeys(context_key(f) for f in fields))
-    named = [("group-by key", k) for k in keys] + [("value_count field key", k) for k in value_keys]
+    named = [("group-by key", k) for k in keys] + [(f"{kind} field key", k) for k in value_keys]
     for what, key in named:
         if key.lower() in RESERVED_COLUMNS:
             raise ValueError(
                 f"{what} {key} clashes with a column of the correlation SQL "
                 f"(reserved: {', '.join(sorted(RESERVED_COLUMNS))})")
     return CorrelationSpec(
-        kind=rule.type.name.lower(),
+        kind=kind,
         keys=keys,
         value_keys=value_keys,
         op=">=" if extended else _OPS[condition.op],

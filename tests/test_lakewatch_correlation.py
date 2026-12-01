@@ -654,3 +654,23 @@ def test_warning_points_at_caller():
         _docs(b, text)
     w = next(w for w in caught if "sliding window" in str(w.message))
     assert w.filename == __file__  # the caller of convert, not pySigma or the backend
+
+
+def test_value_sum_document():
+    corr = CORR.replace("type: value_count", "type: value_sum").replace("field: eventName", "field: sourceIPAddress")
+    base_doc, doc = _docs(backend(), BASE + corr)
+    assert "sourceIPAddress" in base_doc["output"]["context"]
+    assert doc["output"]["context"]["value_sum"] == "{value_sum}"
+    assert "value_count" not in doc["output"]["context"]
+    assert "WHERE value_sum >= 15" in doc["batch"]["sql"]["query"]
+
+
+def test_two_correlation_types_share_base_rule():
+    corr_sum = CORR.replace("type: value_count", "type: value_sum").replace(
+        "field: eventName", "field: sourceIPAddress")
+    corr_cnt = (CORR.replace("type: value_count", "type: event_count").replace("        field: eventName\n", "")
+                .replace("000000000002", "000000000003").replace("userIdentity.arn", "userIdentity.type")
+                .replace("Denied Sweep", "Other Sweep"))
+    base_doc = _base(backend(), BASE + corr_sum + corr_cnt)
+    context = base_doc["output"]["context"]
+    assert {"sourceIPAddress", "userIdentity_arn", "userIdentity_type"} <= set(context)
