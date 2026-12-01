@@ -1,5 +1,8 @@
 """Tests for Sigma correlation rules in the Lakewatch format: base rules and their documents."""
 
+import json
+import warnings
+from pathlib import Path
 from typing import List
 
 import pytest
@@ -159,3 +162,69 @@ def test_finalize_flag_is_per_format():
     plain = DatabricksBackend()
     plain.discover_parsers(SigmaCollection.from_yaml(BASE))
     assert plain.finalize_correlation_subqueries is False
+
+
+BUNDLED = (Path(__file__).parent.parent / "sigma" / "backends" / "databricks"
+           / "lakewatch_schemas" / "builtin.json")
+
+
+def _pack_backend(tmp_path) -> DatabricksBackend:
+    data = json.loads(BUNDLED.read_text())
+    entry = data["parsers"]["aws_cloudtrail"]
+    entry["uuid"] = "11111111-2222-3333-4444-555555555555"
+    path = tmp_path / "schemas.json"
+    path.write_text(json.dumps({"parsers": {"aws_cloudtrail": entry}}))
+    return DatabricksBackend(target="content_pack", parsers="aws_cloudtrail", lakewatch_schemas=str(path),
+                             collect_errors=True)
+
+
+def test_content_pack_skips_signal_only_base_rule(tmp_path):
+    b = _pack_backend(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        output = b.convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")
+    assert not [d for d in yaml.safe_load_all(output) if d]
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Access Denied")
+    assert record["status"] == "skipped"
+    assert record["reason"] == "referenced by a correlation rule (content_pack)"
+
+
+def test_content_pack_generate_true_base_rule_is_plain(tmp_path):
+    b = _pack_backend(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        output = b.convert(SigmaCollection.from_yaml(BASE + CORR_GENERATE), "lakewatch")
+    (doc,) = [d for d in yaml.safe_load_all(output) if d]
+    body = doc["rule"]
+    assert not {"suppress_until_time", "deduplication", "deduplication_time_window"} & body.keys()
+    assert "context" not in body["output"]
+    assert "sigma_corr_" not in body["batch"]["sql"]["query"]
+
+
+def test_ocsf_mode_skips_signal_only_base_rule():
+    b = DatabricksBackend(table_name="t", catalog_name="c", schema_name="s", warehouse_id="w", ocsf=True,
+                          collect_errors=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b.convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Access Denied")
+    assert record["status"] == "skipped"
+    assert record["reason"] == "referenced by a correlation rule (OCSF mode)"
+
+
+def test_overrides_file_context_clash_fails(tmp_path):
+    path = tmp_path / "overrides.yml"
+    path.write_text(yaml.safe_dump({
+        "5f1b9c8e-2222-4a2b-8c3d-000000000001": {
+            "context": {"eventName": "{src_ip}"}, "select": {"src_ip": "sourceIPAddress"}}}))
+    with pytest.raises(SigmaConversionError, match="clashes with correlation key eventName"):
+        backend(overrides=str(path)).convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")
+
+
+def test_event_count_without_group_by_still_deduplicates_and_suppresses():
+    corr = CORR.replace("    type: value_count", "    type: event_count").replace(
+        "    group-by:\n        - userIdentity.arn\n", "").replace("        field: eventName\n", "")
+    base = _base(backend(collect_errors=True), BASE + corr)
+    assert base["deduplication"] == "DEDUPLICATION_ENABLED"
+    assert base["suppress_until_time"] == "9999-12-31T23:59:59Z"
+    assert "context" not in base["output"]

@@ -531,7 +531,10 @@ class DatabricksBackend(TextQueryBackend):
         self._atoms = {}
         self._current_format = output_format or self.default_format
         # Lakewatch base rules of correlations are finalized into their own (signal) rules.
-        self.finalize_correlation_subqueries = self._current_format == "lakewatch"
+        # Content packs don't support correlations: a generate: false base rule stays unfinalized
+        # (skipped), a generate: true one converts as a plain rule.
+        self.finalize_correlation_subqueries = self._current_format == "lakewatch" and (
+            self.target != "content_pack" or rule._output)
         if self._parsed_mode(self._current_format):
             return self._convert_rule_parsed(rule, self._current_format, args, kwargs)
         if self._current_format != "lakewatch":
@@ -1692,9 +1695,12 @@ class DatabricksBackend(TextQueryBackend):
             with self._recording_warnings(result):
                 converted = super().convert_rule(rule_copy, *args, **kwargs)
                 if output_format == "lakewatch" and not rule_copy._output and len(self.errors) == first_error:
-                    # pySigma returns nothing for a generate: false base rule; it still writes signals.
-                    converted = rule_copy.get_conversion_result()
-                    result["note"] = "signals only: suppressed, feeds a correlation rule (generate: false)"
+                    if self.target == "content_pack":
+                        self._report.mark_skipped(key, "referenced by a correlation rule (content_pack)")
+                    else:
+                        # pySigma returns nothing for a generate: false base rule; it still writes signals.
+                        converted = rule_copy.get_conversion_result()
+                        result["note"] = "signals only: suppressed, feeds a correlation rule (generate: false)"
                 if self._current_pruned and len(self.errors) == first_error:
                     self._warn(
                         f"unsupported field(s) {', '.join(self._current_pruned)} dropped; the rule is narrower "
@@ -2139,12 +2145,15 @@ class DatabricksBackend(TextQueryBackend):
         if self.extend_lookback:
             doc["timerange"] = {"extend_lookback": self.extend_lookback}
         doc["batch"] = {"sql": {"query": sql}}
-        if keys:
+        # A base rule of a correlation (parsed mode, not a content pack) writes signals.
+        correlated = (self._current_profile is not None and self.target != "content_pack"
+                      and bool(getattr(rule, "_backreferences", None)))
+        if correlated:
             # Overlapping runs must not write the same signal twice (it would inflate the counts).
             doc["deduplication"] = "DEDUPLICATION_ENABLED"
             doc["deduplication_time_window"] = format_duration(
                 duration_seconds(self.schedule) + duration_seconds(self.extend_lookback or "0s"))
-        if self._current_profile is not None and not rule._output:
+        if correlated and not rule._output:
             # generate: false: the rule writes signals for its correlations but opens no alerts.
             doc["suppress_until_time"] = SUPPRESS_UNTIL
         output: Dict[str, Any] = {"summary": summary}
@@ -2165,8 +2174,8 @@ class DatabricksBackend(TextQueryBackend):
 
     def _correlation_keys(self, rule: SigmaRule) -> Dict[str, str]:
         """Context keys of the correlations over ``rule`` (``{}`` for an unreferenced rule)."""
-        if not getattr(rule, "_backreferences", None):
-            return {}
+        if self.target == "content_pack" or not getattr(rule, "_backreferences", None):
+            return {}  # content packs don't support correlations
         try:
             return correlation_keys(rule)
         except ValueError as e:
