@@ -48,12 +48,12 @@ def test_value_count_sql():
     assert "FROM `c`.`__lakewatch`.`signals`" in sql
     assert "WHERE IN_TIMERANGE(event_time)" in sql
     assert f"rule_name IN ({RULE_NAMES_MARKER})" in sql
-    assert "get_json_object(context, '$.userIdentity_arn') AS userIdentity_arn" in sql
-    assert "get_json_object(context, '$.eventName') AS eventName" in sql
-    assert "userIdentity_arn IS NOT NULL AND eventName IS NOT NULL" in sql
-    assert "GROUP BY window(event_time, '10 minutes'), userIdentity_arn" in sql
-    assert "HAVING count(DISTINCT eventName) >= 15" in sql
-    assert "count(DISTINCT eventName) AS value_count" in sql
+    assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
+    assert "get_json_object(context, '$.eventName') AS `eventName`" in sql
+    assert "`userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL" in sql
+    assert "GROUP BY window(event_time, '10 minutes'), `userIdentity_arn`" in sql
+    assert "HAVING count(DISTINCT `eventName`) >= 15" in sql
+    assert "count(DISTINCT `eventName`) AS value_count" in sql
     assert sql.index("IN_TIMERANGE") < sql.index(")\nSELECT")  # filter inside the CTE
 
 
@@ -210,3 +210,53 @@ def test_keys_collision():
 def test_keys_unreferenced_rule():
     rules = _load(BASE, OTHER, _corr("C"))
     assert correlation_keys(rules[1]) == {}
+
+
+# --- final review fixes ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("alias, key", [("1src", "_1src"), ("src-ip", "src_ip")])
+def test_keys_alias_uses_context_key(alias, key):
+    extra = ALIAS.replace("src:", f"{alias}:")
+    rules = _load(BASE, _corr("C", group_by=f"[{alias}]", extra=extra, rtype="event_count", field=None))
+    assert correlation_keys(rules[0]) == {key: "sourceIPAddress", "sourceIPAddress": "sourceIPAddress"}
+    assert spec_from_rule(rules[1]).keys == (key,)
+
+
+RESERVED = ["rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules"]
+
+
+@pytest.mark.parametrize("name", [*RESERVED, "Event_Count"])
+def test_spec_rejects_reserved_group_by_key(name):
+    corr = _load(BASE, _corr("C", group_by=f"[{name}]"))[1]
+    with pytest.raises(ValueError, match=f"group-by key {name} clashes with a column of the correlation SQL"):
+        spec_from_rule(corr)
+
+
+def test_spec_rejects_reserved_alias_and_value_key():
+    extra = ALIAS.replace("src:", "window_end:")
+    corr = _load(BASE, _corr("C", group_by="[window_end]", extra=extra, rtype="event_count", field=None))[1]
+    with pytest.raises(ValueError, match="group-by key window_end clashes"):
+        spec_from_rule(corr)
+    corr = _load(BASE, _corr("C", field="event_time"))[1]
+    with pytest.raises(ValueError, match="value_count field key event_time clashes"):
+        spec_from_rule(corr)
+
+
+def test_sql_quotes_key_identifiers():
+    sql = build_sql(VC, "t")
+    assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
+    assert "GROUP BY window(event_time, '10 minutes'), `userIdentity_arn`" in sql
+    assert "`userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL" in sql
+    assert "HAVING count(DISTINCT `eventName`) >= 15" in sql
+    assert "window.end AS window_end, `userIdentity_arn`, count(DISTINCT" in sql
+
+
+def test_keys_collision_case_insensitive():
+    rules = _load(
+        BASE,
+        _corr("C", group_by="[User]", rtype="event_count", field=None),
+        _corr("D", group_by="[user]", rtype="event_count", field=None),
+    )
+    with pytest.raises(ValueError, match="context key user is used for fields User and user"):
+        correlation_keys(rules[0])

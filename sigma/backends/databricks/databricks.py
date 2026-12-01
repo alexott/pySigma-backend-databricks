@@ -603,7 +603,7 @@ class DatabricksBackend(TextQueryBackend):
                 raise LakewatchConversionError(rule, str(e)) from None
             status, sql, core = self._lakewatch_body(rule, "", spec)
             doc = self._workspace_document(core)
-        except LakewatchConversionError as error:
+        except SigmaConversionError as error:  # configuration errors abort, as for base rules
             if not self.collect_errors:
                 raise
             self._report.ensure_record(rule)
@@ -2428,36 +2428,18 @@ class DatabricksBackend(TextQueryBackend):
         # rule_name must be unique within the target schema: suffix duplicates.
         used = {"conversion_report"} if self.output_dir and self.target != "content_pack" else set()
         resource_ids: Dict[str, str] = {}
-        named: List[Tuple[str, Dict[str, Any]]] = []
-        # Final names per base rule; base rules come before their correlations (pySigma sorts them).
+        # Final names per base rule. pySigma's sort is only a partial order, so a correlation can
+        # come before its base rules: name the other rules first, then the correlations, and keep
+        # the document order in the output.
         base_names: Dict[str, List[str]] = {}
-        for envelope in documents:
-            name, doc, report_key = envelope["rule_name"], envelope["doc"], envelope.get("report_key")
-            if "correlation" in envelope and not self._fill_rule_names(envelope, base_names):
-                continue
-            candidate = name
-            count = 1
-            while candidate in used:
-                count += 1
-                suffix = f"_{count}"
-                candidate = name[:V2_RULE_NAME_MAX_LEN - len(suffix)] + suffix
-            used.add(candidate)
-            if report_key is not None:
-                self._report.set_rule_name(report_key, candidate)
-            if self.target == "content_pack":
-                resource_id = doc["rule"]["content_resource_id"]
-                if resource_id in resource_ids:
-                    raise SigmaConfigurationError(
-                        f"duplicate content_resource_id {resource_id} for rules "
-                        f"{resource_ids[resource_id]}, {candidate}: "
-                        "Sigma ids must be unique per profile")
-                resource_ids[resource_id] = candidate
-                doc["rule"]["rule_name"] = candidate
-            else:
-                doc["rule_name"] = candidate
-            if envelope.get("sigma_id") is not None:
-                base_names.setdefault(envelope["sigma_id"], []).append(candidate)
-            named.append((candidate, doc))
+        final: Dict[int, Tuple[str, Dict[str, Any]]] = {}
+        for index, envelope in enumerate(documents):
+            if "correlation" not in envelope:
+                final[index] = self._name_document(envelope, used, resource_ids, base_names)
+        for index, envelope in enumerate(documents):
+            if "correlation" in envelope and self._fill_rule_names(envelope, base_names):
+                final[index] = self._name_document(envelope, used, resource_ids, base_names)
+        named = [final[index] for index in sorted(final)]
         self._report.add_errors(self.errors[self._errors_start:])
         self.last_report = report = self._report.to_dict()
         narrowed = pruned_line(report["summary"]["pruned"])
@@ -2472,6 +2454,34 @@ class DatabricksBackend(TextQueryBackend):
         if narrowed:
             warnings.warn(narrowed, LakewatchPrunedWarning, stacklevel=2)
         return self._dump_lakewatch_documents([doc for _, doc in named])
+
+    def _name_document(self, envelope: Dict[str, Any], used: Set[str], resource_ids: Dict[str, str],
+                       base_names: Dict[str, List[str]]) -> Tuple[str, Dict[str, Any]]:
+        """Give a document its unique rule name (suffixing duplicates) and record it."""
+        name, doc, report_key = envelope["rule_name"], envelope["doc"], envelope.get("report_key")
+        candidate = name
+        count = 1
+        while candidate in used:
+            count += 1
+            suffix = f"_{count}"
+            candidate = name[:V2_RULE_NAME_MAX_LEN - len(suffix)] + suffix
+        used.add(candidate)
+        if report_key is not None:
+            self._report.set_rule_name(report_key, candidate)
+        if self.target == "content_pack":
+            resource_id = doc["rule"]["content_resource_id"]
+            if resource_id in resource_ids:
+                raise SigmaConfigurationError(
+                    f"duplicate content_resource_id {resource_id} for rules "
+                    f"{resource_ids[resource_id]}, {candidate}: "
+                    "Sigma ids must be unique per profile")
+            resource_ids[resource_id] = candidate
+            doc["rule"]["rule_name"] = candidate
+        else:
+            doc["rule_name"] = candidate
+        if envelope.get("sigma_id") is not None:
+            base_names.setdefault(envelope["sigma_id"], []).append(candidate)
+        return candidate, doc
 
     def _fill_rule_names(self, envelope: Dict[str, Any], base_names: Mapping[str, List[str]]) -> bool:
         """Put the final base rule names into a correlation's SQL; False when the correlation fails.

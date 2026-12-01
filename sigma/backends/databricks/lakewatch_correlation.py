@@ -14,10 +14,14 @@ from sigma.rule import SigmaRule
 
 from sigma.backends.databricks.lakewatch_output import escape_title
 
-# Placeholder replaced at deploy time with the quoted names of the underlying signal rules.
+# Placeholder that finalize_output_lakewatch replaces with the quoted final names of the base rules.
 RULE_NAMES_MARKER = "__SIGMA_CORRELATION_RULE_NAMES__"
-# Suppression end used for correlation rules that must never be suppressed again.
+# Suppression end of signal-only base rules (generate: false): they write signals but never alert.
 SUPPRESS_UNTIL = "9999-12-31T23:59:59Z"
+# Columns the correlation SQL adds itself; a group-by or value key with one of these names
+# would give duplicate columns (Spark compares column names case-insensitively).
+RESERVED_COLUMNS = frozenset(
+    {"rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules"})
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?)\s*$", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -74,12 +78,13 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     if spec.value_key and spec.value_key not in extracted:
         extracted.append(spec.value_key)
     cte_columns = ["event_time", "regexp_extract(rule_name, '([^.]+)$', 1) AS rule"]
-    cte_columns += [f"get_json_object(context, '$.{k}') AS {k}" for k in extracted]
+    cte_columns += [f"get_json_object(context, '$.{k}') AS `{k}`" for k in extracted]
     window = f"window(event_time, '{spark_interval(spec.seconds)}')"
+    keys = [f"`{k}`" for k in spec.keys]
     select = ["max(event_time) AS time", "window.start AS window_start", "window.end AS window_end"]
-    select += list(spec.keys)
+    select += keys
     if spec.kind == "value_count":
-        count_expr = f"count(DISTINCT {spec.value_key})"
+        count_expr = f"count(DISTINCT `{spec.value_key}`)"
         select.append(f"{count_expr} AS value_count")
     else:
         count_expr = "count(*)"
@@ -94,10 +99,10 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
         f"SELECT {', '.join(select)}",
         "FROM sig",
     ]
-    not_null = [f"{k} IS NOT NULL" for k in extracted]
+    not_null = [f"`{k}` IS NOT NULL" for k in extracted]
     if not_null:
         lines.append(f"WHERE {' AND '.join(not_null)}")
-    lines.append(f"GROUP BY {', '.join([window, *spec.keys])}")
+    lines.append(f"GROUP BY {', '.join([window, *keys])}")
     lines.append(f"HAVING {count_expr} {spec.op} {spec.threshold}")
     return "\n".join(lines)
 
@@ -147,10 +152,18 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
         raise ValueError(f"timespan {rule.timespan.spec} is shorter than one minute")
     condition = rule.condition
     is_value = rule.type == SigmaCorrelationType.VALUE_COUNT
+    keys = tuple(context_key(f) for f in rule.group_by or [])
+    value_key = context_key(condition.fieldref) if is_value and condition.fieldref else None
+    named = [("group-by key", k) for k in keys] + ([("value_count field key", value_key)] if value_key else [])
+    for what, key in named:
+        if key.lower() in RESERVED_COLUMNS:
+            raise ValueError(
+                f"{what} {key} clashes with a column of the correlation SQL "
+                f"(reserved: {', '.join(sorted(RESERVED_COLUMNS))})")
     return CorrelationSpec(
         kind="value_count" if is_value else "event_count",
-        keys=tuple(context_key(f) for f in rule.group_by or []),
-        value_key=context_key(condition.fieldref) if is_value and condition.fieldref else None,
+        keys=keys,
+        value_key=value_key,
         op=_OPS[condition.op],
         threshold=condition.count,
         seconds=rule.timespan.seconds,
@@ -173,8 +186,14 @@ def _refers_to(ref: SigmaRuleReference, rule: SigmaRule) -> bool:
 def correlation_keys(rule: SigmaRule) -> Dict[str, str]:
     """Map each context key used by correlations over ``rule`` to the Sigma field of this rule."""
     keys: Dict[str, str] = {}
+    by_lower: Dict[str, str] = {}  # column names are case-insensitive in Spark
 
     def add(key: str, field: str) -> None:
+        existing = by_lower.setdefault(key.lower(), key)
+        if existing != key:
+            raise ValueError(f"context key {key} is used for fields {keys[existing]} and {field}"
+                             if keys[existing] != field else
+                             f"context keys {existing} and {key} differ only in case")
         if keys.setdefault(key, field) != field:
             raise ValueError(f"context key {key} is used for fields {keys[key]} and {field}")
 
@@ -193,7 +212,7 @@ def correlation_keys(rule: SigmaRule) -> Dict[str, str]:
                 field = next((f for ref, f in aliases[name].mapping.items() if _refers_to(ref, rule)), None)
                 if field is None:
                     raise ValueError(f"alias {name} of correlation {corr.title} has no field for rule {rule.title}")
-                add(name, field)
+                add(context_key(name), field)
                 add(context_key(field), field)
             else:
                 add(context_key(name), name)

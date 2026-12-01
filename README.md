@@ -169,10 +169,11 @@ over signals, as Lakewatch correlations do:
   rules (one per converted profile). It groups with a tumbling `window(event_time, <timespan>)`,
   and the threshold is a `HAVING` clause.
 * Each `group-by` and value field becomes a context key of the base rule, with the characters
-  outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`). The key is
-  filled from the select column `sigma_corr_<key>`. An alias adds a key with the alias name, and the
+  outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`) and a `_`
+  prefix when it starts with a digit. The key is filled from the select column `sigma_corr_<key>`.
+  An alias adds a key from the alias name, built the same way (`src-ip` becomes `src_ip`), and the
   correlation groups by it. For a base rule, a key that clashes with a context or `select` entry
-  of its own override is an error.
+  of its own override is an error, and so are two keys that differ only in case (`User` and `user`).
 * The correlation's `extend_lookback` is the timespan plus the schedule, or `-O extend_lookback`
   when that is larger. Its alert summary is `<title> by {keys}`. Only the `default` entry of
   the overrides file for the correlation id and the `lakewatch:` attribute apply, and they can change
@@ -207,17 +208,17 @@ batch:
     query: |-
       WITH sig AS (
       SELECT DISTINCT event_time, regexp_extract(rule_name, '([^.]+)$', 1) AS rule,
-             get_json_object(context, '$.userIdentity_arn') AS userIdentity_arn,
-             get_json_object(context, '$.eventName') AS eventName
+             get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`,
+             get_json_object(context, '$.eventName') AS `eventName`
       FROM `main`.`__lakewatch`.`signals`
       WHERE IN_TIMERANGE(event_time) AND rule_name IN ('main.sec.access_denied__aws_cloudtrail')
       )
       SELECT max(event_time) AS time, window.start AS window_start, window.end AS window_end,
-             userIdentity_arn, count(DISTINCT eventName) AS value_count, count(*) AS event_count, ...
+             `userIdentity_arn`, count(DISTINCT `eventName`) AS value_count, count(*) AS event_count, ...
       FROM sig
-      WHERE userIdentity_arn IS NOT NULL AND eventName IS NOT NULL
-      GROUP BY window(event_time, '10 minutes'), userIdentity_arn
-      HAVING count(DISTINCT eventName) >= 15
+      WHERE `userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL
+      GROUP BY window(event_time, '10 minutes'), `userIdentity_arn`
+      HAVING count(DISTINCT `eventName`) >= 15
 deduplication: DEDUPLICATION_ENABLED
 deduplication_time_window: 2890m
 output:
@@ -232,6 +233,9 @@ Limits:
   (`-O parsers=...`). `content_pack` and OCSF mode reject correlations.
 * A correlation can't reference another correlation, and the timespan must be at least 1 minute.
 * Windows are tumbling, so a burst that spans a window boundary can be missed.
+* A `group-by` or value key can't be named like a column the correlation SQL adds (`rule`,
+  `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`, `rules`; in any
+  case): the correlation fails with `group-by key <key> clashes with a column of the correlation SQL`.
 * A correlation fails with `no converted base rules` when none of its base rules converted. When a
   base rule converted for only some profiles, the correlation uses those, and its report result has
   a `note` naming the missing ones.

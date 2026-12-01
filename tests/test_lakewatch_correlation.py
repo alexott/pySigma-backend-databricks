@@ -238,7 +238,7 @@ def test_correlation_document():
     sql = corr["batch"]["sql"]["query"]
     assert "FROM `c`.`__lakewatch`.`signals`" in sql
     assert f"rule_name IN ('c.s.{base['rule_name']}')" in sql
-    assert "HAVING count(DISTINCT eventName) >= 15" in sql
+    assert "HAVING count(DISTINCT `eventName`) >= 15" in sql
     assert corr["rule_name"] == "denied_sweep"
     assert corr["output"]["summary"] == "Denied Sweep by {userIdentity_arn}"
     assert corr["output"]["context"] == {
@@ -475,3 +475,60 @@ def test_rejected_correlation_id_counts_as_unknown_override(tmp_path):
     b.overrides = str(path)
     with pytest.warns(UserWarning, match="overrides for unknown Sigma ids"):
         b.convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")
+
+
+# --- final review fixes ------------------------------------------------------------------------
+
+UNRELATED = BASE.replace("Access Denied", "Unrelated Rule").replace("name: base", "name: unrelated").replace(
+    "000000000001", "000000000003").replace("AccessDenied", "Throttling")
+
+
+@pytest.mark.parametrize("collect", [False, True])
+def test_correlation_before_its_base_rule(collect):
+    # pySigma's partial-order sort leaves [correlation, unrelated, base] as it is.
+    text = CORR.lstrip("\n-") + "---" + UNRELATED + "---" + BASE
+    b = backend(collect_errors=collect)
+    docs = _docs(b, text)
+    assert [d["rule_name"] for d in docs] == ["denied_sweep", "unrelated_rule__aws_cloudtrail",
+                                              "access_denied__aws_cloudtrail"]
+    assert "rule_name IN ('c.s.access_denied__aws_cloudtrail')" in docs[0]["batch"]["sql"]["query"]
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert record["status"] == "converted"
+
+
+def _alias_corr(alias: str) -> str:
+    return CORR.replace("    group-by:\n        - userIdentity.arn",
+                        f"    aliases:\n        {alias}:\n            base: sourceIPAddress\n"
+                        f"    group-by:\n        - {alias}")
+
+
+@pytest.mark.parametrize("alias, key", [("1src", "_1src"), ("src-ip", "src_ip")])
+def test_alias_key_matches_correlation_sql(alias, key):
+    base, corr = _docs(backend(), BASE + _alias_corr(alias))
+    assert base["output"]["context"][key] == f"{{sigma_corr_{key}}}"
+    assert f"AS `sigma_corr_{key}`" in base["batch"]["sql"]["query"]
+    assert f"get_json_object(context, '$.{key}')" in corr["batch"]["sql"]["query"]
+
+
+def test_reserved_group_by_key_fails():
+    with pytest.raises(SigmaConversionError, match="group-by key time clashes with a column"):
+        _docs(backend(), BASE + _alias_corr("time"))
+
+
+@pytest.mark.parametrize("collect", [False, True])
+def test_missing_schema_name_is_a_configuration_error(collect):
+    # The parsed-mode setup rejects it for base rules and correlations alike, even under -s.
+    b = DatabricksBackend(parsers="aws_cloudtrail", catalog_name="c", warehouse_id="w", table_name="t",
+                          collect_errors=collect)
+    with pytest.raises(SigmaConfigurationError, match="schema_name"):
+        b.convert(SigmaCollection.from_yaml(CORR.lstrip("\n-") + "---" + BASE), "lakewatch")
+
+
+def test_plain_conversion_error_of_correlation_is_collected(monkeypatch):
+    def fail(self, core):
+        raise SigmaConversionError("no workspace document")
+    monkeypatch.setattr(DatabricksBackend, "_workspace_document", fail)
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert record["status"] == "failed" and "no workspace document" in record["reason"]

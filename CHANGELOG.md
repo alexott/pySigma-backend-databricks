@@ -11,7 +11,8 @@ All notable changes to this project are documented in this file. The format is b
   convert to a Lakewatch rule over `` `<catalog>`.`__lakewatch`.`signals` `` with a tumbling
   `window(...)` and a `HAVING` threshold. This is for `target=workspace` in parsed mode
   (`-O parsers=...`). Chains, a timespan under 1 minute, other correlation types, `content_pack` and
-  OCSF mode are rejected with a reason. See the README section "Correlation rules (Lakewatch)".
+  OCSF mode are rejected with a reason, and so is a `group-by` or value key named like a column the
+  correlation SQL adds (`rule`, `time`, `event_count`, ...). See the README section "Correlation rules (Lakewatch)".
 - A base rule of a correlation writes the context keys the correlation needs (`group-by`, value and
   alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over its run window, and
   suppressed (`suppress_until_time`) when the correlation has `generate: false`.
