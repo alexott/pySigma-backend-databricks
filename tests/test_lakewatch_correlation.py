@@ -356,23 +356,17 @@ def _ocsf_backend(**kwargs) -> DatabricksBackend:
                              **kwargs)
 
 
-ORDERED = CORR.replace("    type: value_count", "    type: value_percentile")
-
-
-@pytest.mark.parametrize("case", ["content_pack", "ocsf", "temporal"])
-def test_content_pack_and_ocsf_and_temporal_rejected(tmp_path, case):
-    text = BASE + (ORDERED if case == "temporal" else CORR)
-    message = {"content_pack": "target=content_pack", "ocsf": "OCSF mode",
-               "temporal": "correlation type value_percentile not supported"}[case]
+@pytest.mark.parametrize("case", ["content_pack", "ocsf"])
+def test_content_pack_and_ocsf_rejected(tmp_path, case):
+    text = BASE + CORR
+    message = {"content_pack": "target=content_pack", "ocsf": "OCSF mode"}[case]
 
     def make(collect: bool) -> DatabricksBackend:
         if case == "content_pack":
             b = _pack_backend(tmp_path)
             b.collect_errors = collect
             return b
-        if case == "ocsf":
-            return _ocsf_backend(collect_errors=collect)
-        return backend(collect_errors=collect)
+        return _ocsf_backend(collect_errors=collect)
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -662,6 +656,14 @@ def test_value_sum_document():
     assert doc["output"]["context"]["value_sum"] == "{value_sum}"
     assert "value_count" not in doc["output"]["context"]
     assert "WHERE value_sum >= 15" in doc["batch"]["sql"]["query"]
+
+
+def test_value_percentile_document():
+    corr = CORR.replace("type: value_count", "type: value_percentile").replace(
+        "        field: eventName\n", "        field: sourceIPAddress\n        percentile: 95\n")
+    _, doc = _docs(backend(), BASE + corr)
+    assert doc["output"]["context"]["value_percentile"] == "{value_percentile}"
+    assert "percentile(`sourceIPAddress`, 0.95) OVER g AS value_percentile" in doc["batch"]["sql"]["query"]
 
 
 def test_two_correlation_types_share_base_rule():

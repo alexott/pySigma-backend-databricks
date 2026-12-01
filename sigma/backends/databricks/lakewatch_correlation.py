@@ -32,7 +32,7 @@ RESERVED_COLUMNS = frozenset({
     "window_rules", "g", "window", "rule_count", "value_sum", "value_avg", "value_percentile", "value_median",
     "sigma_rule", "start", "prev_start", "is_new"})
 
-# Correlation types that aggregate a numeric ``field`` (percentile and median arrive with a later task).
+# Correlation types that aggregate a numeric ``field``.
 NUMERIC_KINDS = ("value_sum", "value_avg", "value_percentile", "value_median")
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?)\s*$", re.IGNORECASE)
@@ -161,6 +161,10 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     if spec.kind in ("value_sum", "value_avg"):
         function = spec.kind[len("value_"):]
         window_columns.append(f"{function}(`{spec.value_keys[0]}`) OVER g AS {spec.kind}")
+    if spec.kind in ("value_percentile", "value_median"):
+        # median() is rejected over a RANGE window on Databricks, percentile() is not
+        fraction = f"{spec.percentile / 100:g}" if spec.kind == "value_percentile" else "0.5"
+        window_columns.append(f"percentile(`{spec.value_keys[0]}`, {fraction}) OVER g AS {spec.kind}")
     if spec.kind == "temporal" and spec.extended is None:
         window_columns.append("size(collect_set(sigma_rule) OVER g) AS rule_count")
     window_columns += ["min(event_time) OVER g AS window_start", "collect_set(sigma_rule) OVER g AS window_rules"]
@@ -172,7 +176,7 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     select.append("max(event_count) AS event_count")
     if spec.kind == "value_count":
         select.append("max(value_count) AS value_count")
-    if spec.kind in ("value_sum", "value_avg"):
+    if spec.kind in NUMERIC_KINDS:
         select.append(f"max({spec.kind}) AS {spec.kind}")
     if spec.kind == "temporal" and spec.extended is None:
         select.append("max(rule_count) AS rule_count")
@@ -222,7 +226,7 @@ def correlation_context(spec: CorrelationSpec) -> Dict[str, str]:
     if spec.kind == "temporal_ordered":
         return {name: f"{{{name}}}" for name in [*spec.keys, "window_start", "window_end", "rules"]}
     names = [*spec.keys, "event_count"]
-    if spec.kind in ("value_count", "value_sum", "value_avg"):
+    if spec.kind == "value_count" or spec.kind in NUMERIC_KINDS:
         names.append(spec.kind)
     elif spec.kind == "temporal" and spec.extended is None:
         names.append("rule_count")
@@ -242,6 +246,8 @@ _OPS = {
 # almost any signal (<, <=, <>), and the trailing count climbs one signal at a time through a
 # burst, so = behaves almost like >=.
 _LOW_OPS = frozenset({"<", "<=", "<>", "="})
+# Averages, percentiles and medians do not climb with the signal count, so no operator warning.
+_NO_WARNING_KINDS = ("value_avg", "value_percentile", "value_median")
 
 
 def condition_warning(spec: CorrelationSpec) -> Optional[str]:
@@ -251,7 +257,7 @@ def condition_warning(spec: CorrelationSpec) -> Optional[str]:
     """
     if spec.negated:
         return f"correlation {spec.title}: a 'not' condition on a sliding window can match far more than intended"
-    if spec.extended is not None or spec.op not in _LOW_OPS or spec.kind == "value_avg":
+    if spec.extended is not None or spec.op not in _LOW_OPS or spec.kind in _NO_WARNING_KINDS:
         return None
     name = "rule_count" if spec.kind == "temporal" else spec.kind
     return (f"correlation {spec.title}: condition {name} {spec.op} {spec.threshold} on a sliding window "
@@ -308,10 +314,12 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     """Reduce a pySigma correlation rule to a spec, raising ValueError for unsupported ones."""
     if rule.type not in (SigmaCorrelationType.EVENT_COUNT, SigmaCorrelationType.VALUE_COUNT,
                          SigmaCorrelationType.TEMPORAL, SigmaCorrelationType.VALUE_SUM,
-                         SigmaCorrelationType.VALUE_AVG, SigmaCorrelationType.TEMPORAL_ORDERED):
+                         SigmaCorrelationType.VALUE_AVG, SigmaCorrelationType.TEMPORAL_ORDERED,
+                         SigmaCorrelationType.VALUE_PERCENTILE, SigmaCorrelationType.VALUE_MEDIAN):
         raise ValueError(
             f"correlation type {rule.type.name.lower()} not supported by the lakewatch format "
-            "(supported: event_count, value_count, temporal, value_sum, value_avg, temporal_ordered)"
+            "(supported: event_count, value_count, temporal, value_sum, value_avg, "
+            "value_percentile, value_median, temporal_ordered)"
         )
     references = rule.referenced_rules
     condition = rule.condition
@@ -339,6 +347,13 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
             raise ValueError(f"{kind} needs condition.field")
         if not isinstance(fieldref, str):
             raise ValueError(f"{kind} takes one field, not a list")
+    percentile = None
+    if kind == "value_percentile":
+        percentile = getattr(condition, "percentile", None)
+        if percentile is None:
+            raise ValueError("value_percentile needs condition.percentile")
+        if not 1 <= percentile <= 99:
+            raise ValueError("value_percentile: percentile must be between 1 and 99")
     value_keys = tuple(dict.fromkeys(context_key(f) for f in fields))
     named = [("group-by key", k) for k in keys] + [(f"{kind} field key", k) for k in value_keys]
     for what, key in named:
@@ -358,6 +373,7 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
         negated=bool(negated),
         refs=tuple(rule_label(ref.rule) for ref in references),
         depth=chain_depth(rule),
+        percentile=percentile,
     )
 
 

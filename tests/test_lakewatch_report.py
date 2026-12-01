@@ -252,17 +252,15 @@ correlation:
     condition:
         gte: 3
 """
-    text = text.replace("type: event_count", "type: value_percentile").replace(
-        "        gte: 3\n", "        gte: 3\n        field: Image\n")
+    text = text.replace("type: event_count", "type: value_sum").replace(
+        "        gte: 3\n", "        gte: 3\n        field: [Image, User]\n")
     backend = _backend(SYSMON, collect_errors=True)
     _convert_lw(backend, text)
     report = backend.last_report
     assert report["summary"]["rules"] == 2
     corr = next(r for r in report["rules"] if r["title"] == "Corr")
     assert corr["status"] == "failed"
-    assert corr["reason"] == ("correlation type value_percentile not supported by the lakewatch format "
-                              "(supported: event_count, value_count, temporal, value_sum, value_avg, "
-                              "temporal_ordered) (rule 'Corr')")
+    assert corr["reason"] == ("value_sum takes one field, not a list (rule 'Corr')")
     assert corr["logsource"] is None
     assert corr["results"] == []
     assert report["summary"]["by_logsource"]["correlation"]["failed"] == 1
@@ -395,9 +393,9 @@ def test_last_report_is_none_after_aborted_run():
     backend = _backend(SYSMON)
     _convert_lw(backend, SYSMON_RULE)
     assert backend.last_report is not None
-    with pytest.raises(SigmaConversionError, match="correlation type value_percentile"):
-        _convert_lw(backend, CORR_TEXT.replace("type: event_count", "type: value_percentile").replace(
-            "        gte: 3\n", "        gte: 3\n        field: Image\n"))
+    with pytest.raises(SigmaConversionError, match="value_sum takes one field"):
+        _convert_lw(backend, CORR_TEXT.replace("type: event_count", "type: value_sum").replace(
+            "        gte: 3\n", "        gte: 3\n        field: [Image, User]\n"))
     assert backend.last_report is None
 
 

@@ -216,16 +216,6 @@ def test_spec_temporal_default_condition():
     assert (spec.kind, spec.op, spec.threshold, spec.refs) == ("temporal", ">=", 2, ("base", "other"))
 
 
-def test_spec_rejects_unsupported_type():
-    rules = _load(BASE, OTHER, _corr("T", rtype="value_percentile", ref="base, other", cond="gte: 2", field="x"))
-    with pytest.raises(
-        ValueError,
-        match=r"correlation type value_percentile not supported by the lakewatch format "
-        r"\(supported: event_count, value_count, temporal, value_sum, value_avg, temporal_ordered\)",
-    ):
-        spec_from_rule(rules[2])
-
-
 def _chain(child_group_by="[userIdentity.arn]", parent_group_by="[userIdentity.arn]"):
     return _load(BASE, OTHER, _corr("C", rtype="event_count", group_by=child_group_by, cond="gt: 3", field=None),
                  _corr("P", rtype="temporal", group_by=parent_group_by, ref="c, other", cond=None, field=None))
@@ -448,6 +438,49 @@ def test_value_sum_sql():
     assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
 
 
+def test_value_percentile_sql():
+    spec = CorrelationSpec("value_percentile", (), ("bytes",), ">", 100, 600, "P", percentile=95)
+    sql = build_sql(spec, "t")
+    assert "try_cast(get_json_object(context, '$.bytes') AS DOUBLE) AS `bytes`" in sql
+    assert "percentile(`bytes`, 0.95) OVER g AS value_percentile" in sql
+    assert "max(value_percentile) AS value_percentile" in sql
+    assert "WHERE value_percentile > 100" in sql
+    assert "percentile(`bytes`, 0.05) OVER g" in build_sql(
+        CorrelationSpec("value_percentile", (), ("bytes",), ">", 1, 60, "P", percentile=5), "t")
+
+
+def test_value_median_sql():
+    sql = build_sql(CorrelationSpec("value_median", (), ("bytes",), ">", 100, 600, "M"), "t")
+    assert "percentile(`bytes`, 0.5) OVER g AS value_median" in sql
+    assert "median(" not in sql.replace("value_median(", "")
+    assert "max(value_median) AS value_median" in sql
+    assert "WHERE value_median > 100" in sql
+
+
+@pytest.mark.parametrize("percentile,message", [
+    (None, "value_percentile needs condition.percentile"),
+    (0, "value_percentile: percentile must be between 1 and 99"),
+    (100, "value_percentile: percentile must be between 1 and 99"),
+])
+def test_spec_percentile_errors(percentile, message):
+    cond = "gt: 5" + (f"\n    percentile: {percentile}" if percentile is not None else "")
+    text = _corr("C", rtype="value_percentile", field="bytes", cond=cond)
+    try:
+        corr = _load(BASE, text)[1]
+    except Exception as e:  # pySigma may reject it first
+        pytest.skip(f"pySigma rejects: {e}")
+    with pytest.raises(ValueError, match=message):
+        spec_from_rule(corr)
+
+
+def test_spec_percentile_ok():
+    text = _corr("C", rtype="value_percentile", field="bytes", cond="gt: 5\n    percentile: 90")
+    spec = spec_from_rule(_load(BASE, text)[1])
+    assert (spec.kind, spec.percentile, spec.value_keys) == ("value_percentile", 90, ("bytes",))
+    assert list(correlation_context(spec))[:3] == ["userIdentity_arn", "event_count", "value_percentile"]
+    assert condition_warning(spec) is None
+
+
 def test_value_avg_sql():
     sql = build_sql(CorrelationSpec("value_avg", (), ("bytes",), ">", 500, 600, "A"), "t")
     assert "avg(`bytes`) OVER g AS value_avg" in sql
@@ -479,7 +512,7 @@ def test_condition_warning_value_types():
     assert condition_warning(CorrelationSpec("value_avg", (), ("b",), "<", 5, 60, "S")) is None
 
 
-@pytest.mark.parametrize("rtype", ["value_sum", "value_avg"])
+@pytest.mark.parametrize("rtype", ["value_sum", "value_avg", "value_median"])
 def test_numeric_type_without_field_rejected_by_pysigma(rtype):
     with pytest.raises(Exception, match="without field reference"):
         _load(BASE, _corr("C", rtype=rtype, field=None, cond="gt: 5"))
