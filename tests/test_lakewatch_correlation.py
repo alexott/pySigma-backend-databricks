@@ -356,15 +356,15 @@ def _ocsf_backend(**kwargs) -> DatabricksBackend:
                              **kwargs)
 
 
-TEMPORAL = CORR.replace("    type: value_count", "    type: temporal").replace(
+ORDERED = CORR.replace("    type: value_count", "    type: temporal_ordered").replace(
     "    condition:\n        field: eventName\n        gte: 15\n", "")
 
 
 @pytest.mark.parametrize("case", ["content_pack", "ocsf", "temporal"])
 def test_content_pack_and_ocsf_and_temporal_rejected(tmp_path, case):
-    text = BASE + (TEMPORAL if case == "temporal" else CORR)
+    text = BASE + (ORDERED if case == "temporal" else CORR)
     message = {"content_pack": "target=content_pack", "ocsf": "OCSF mode",
-               "temporal": "correlation type temporal not supported"}[case]
+               "temporal": "correlation type temporal_ordered not supported"}[case]
 
     def make(collect: bool) -> DatabricksBackend:
         if case == "content_pack":
@@ -580,3 +580,40 @@ def test_low_condition_converts_with_warning(cond, op):
 def test_gte_condition_has_no_warning():
     _, _, caught = _convert_recording(BASE + CORR)
     assert not [m for m in caught if "sliding window" in m]
+
+
+OTHER_BASE = BASE.replace("000000000001", "000000000009").replace("name: base", "name: other").replace(
+    "Access Denied", "Other Denied")
+TEMPORAL_CORR = """
+---
+title: Both Denied
+id: 5f1b9c8e-2222-4a2b-8c3d-000000000003
+status: test
+correlation:
+    type: temporal
+    rules:
+        - base
+        - other
+    group-by:
+        - userIdentity.arn
+    timespan: 5m
+"""
+
+
+def test_temporal_document():
+    docs = _docs(backend(), BASE + "---" + OTHER_BASE + TEMPORAL_CORR)
+    sql = docs[-1]["batch"]["sql"]["query"]
+    assert "WHEN 'c.s.access_denied__aws_cloudtrail' THEN 'base'" in sql
+    assert "WHEN 'c.s.other_denied__aws_cloudtrail' THEN 'other'" in sql
+    assert "WHERE rule_count >= 2" in sql
+    assert "rule_count" in docs[-1]["output"]["context"]
+    assert "__SIGMA_CORRELATION" not in sql
+
+
+def test_temporal_two_profiles_one_label(tmp_path):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        docs = _docs(_two_profile_backend(tmp_path), BASE + "---" + OTHER_BASE + TEMPORAL_CORR)
+    sql = docs[-1]["batch"]["sql"]["query"]
+    assert sql.count("THEN 'base'") == 2
+    assert "WHEN 'c.s.access_denied__p_ct' THEN 'base' WHEN 'c.s.access_denied__p_ct2' THEN 'base'" in sql

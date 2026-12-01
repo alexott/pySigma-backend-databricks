@@ -7,6 +7,7 @@ from sigma.collection import SigmaCollection
 
 from sigma.backends.databricks.lakewatch_correlation import (
     RULE_NAMES_MARKER,
+    SIGMA_RULE_MARKER,
     CorrelationSpec,
     build_sql,
     condition_warning,
@@ -50,7 +51,7 @@ def test_value_count_sql():
     assert "count(*) OVER g AS event_count" in sql
     assert "size(collect_set(`eventName`) OVER g) AS value_count" in sql
     assert "min(event_time) OVER g AS window_start" in sql
-    assert "collect_set(rule) OVER g AS window_rules" in sql
+    assert "collect_set(sigma_rule) OVER g AS window_rules" in sql
     assert ("WINDOW g AS (PARTITION BY `userIdentity_arn` ORDER BY event_time "
             "RANGE BETWEEN INTERVAL 600 SECONDS PRECEDING AND CURRENT ROW)") in sql
     assert ("SELECT max(event_time) AS time, min(window_start) AS window_start, max(event_time) AS window_end, "
@@ -59,6 +60,21 @@ def test_value_count_sql():
     assert "FROM w\nWHERE value_count >= 15\nGROUP BY `userIdentity_arn`\nHAVING count(*) > 0" in sql
     assert "window(" not in sql
     assert sql.index("IN_TIMERANGE") < sql.index("),\nw AS (")  # filter inside the first CTE
+
+
+def test_sql_has_sigma_rule_case():
+    sql = build_sql(EC, "`c`.`__lakewatch`.`signals`")
+    assert f"CASE rule_name {SIGMA_RULE_MARKER} END AS sigma_rule" in sql
+    assert "collect_set(sigma_rule) OVER g AS window_rules" in sql
+
+
+def test_temporal_sql():
+    spec = CorrelationSpec("temporal", ("User",), (), ">=", 2, 300, "T")
+    sql = build_sql(spec, "t")
+    assert "size(collect_set(sigma_rule) OVER g) AS rule_count" in sql
+    assert "max(rule_count) AS rule_count" in sql
+    assert "WHERE rule_count >= 2" in sql
+    assert list(correlation_context(spec))[:3] == ["User", "event_count", "rule_count"]
 
 
 def test_value_count_sql_two_fields():
@@ -143,6 +159,7 @@ def _corr(
     ref="base",
 ):
     field_line = f"    field: {field}\n" if field else ""
+    condition = f"  condition:\n    {cond}\n" if cond is not None else ""
     return f"""
 ---
 title: {title}
@@ -153,9 +170,7 @@ correlation:
   rules: [{ref}]
   group-by: {group_by}
   timespan: {timespan}
-{extra}  condition:
-    {cond}
-{field_line}"""
+{extra}{condition}{field_line}"""
 
 
 def _load(*docs):
@@ -167,7 +182,8 @@ def _load(*docs):
 def test_spec_value_count():
     corr = _load(BASE, _corr("C"))[1]
     assert spec_from_rule(corr) == CorrelationSpec(
-        "value_count", ("userIdentity_arn",), ("eventName",), ">=", 15, 600, "C"
+        "value_count", ("userIdentity_arn",), ("eventName",), ">=", 15, 600, "C",
+        refs=("base",),
     )
 
 
@@ -188,15 +204,22 @@ def test_spec_seconds_and_neq():
 
 def test_spec_event_count_no_group_by():
     corr = _load(BASE, _corr("C", rtype="event_count", group_by="[]", cond="gt: 3", field=None))[1]
-    assert spec_from_rule(corr) == CorrelationSpec("event_count", (), (), ">", 3, 600, "C")
+    assert spec_from_rule(corr) == CorrelationSpec(
+        "event_count", (), (), ">", 3, 600, "C", refs=("base",))
 
 
-def test_spec_rejects_temporal_and_chains():
-    rules = _load(BASE, OTHER, _corr("T", rtype="temporal", ref="base, other", cond="gte: 2", field=None))
+def test_spec_temporal_default_condition():
+    rules = _load(BASE, OTHER, _corr("T", rtype="temporal", ref="base, other", cond=None, field=None))
+    spec = spec_from_rule(rules[2])
+    assert (spec.kind, spec.op, spec.threshold, spec.refs) == ("temporal", ">=", 2, ("base", "other"))
+
+
+def test_spec_rejects_unsupported_type_and_chains():
+    rules = _load(BASE, OTHER, _corr("T", rtype="temporal_ordered", ref="base, other", cond=None, field=None))
     with pytest.raises(
         ValueError,
-        match=r"correlation type temporal not supported by the lakewatch format "
-        r"\(supported: event_count, value_count\)",
+        match=r"correlation type temporal_ordered not supported by the lakewatch format "
+        r"\(supported: event_count, value_count, temporal\)",
     ):
         spec_from_rule(rules[2])
     rules = _load(BASE, _corr("C"), _corr("Chain", ref="c"))
@@ -286,6 +309,14 @@ RESERVED = ["rule", "event_time", "time", "window_start", "window_end", "event_c
 
 @pytest.mark.parametrize("name", [*RESERVED, "Event_Count"])
 def test_spec_rejects_reserved_group_by_key(name):
+    corr = _load(BASE, _corr("C", group_by=f"[{name}]"))[1]
+    with pytest.raises(ValueError, match=f"group-by key {name} clashes with a column of the correlation SQL"):
+        spec_from_rule(corr)
+
+
+@pytest.mark.parametrize("name", ["window", "rule_count", "value_sum", "value_avg", "value_percentile",
+                                  "value_median", "sigma_rule", "start", "prev_start", "is_new"])
+def test_reserved_new_columns(name):
     corr = _load(BASE, _corr("C", group_by=f"[{name}]"))[1]
     with pytest.raises(ValueError, match=f"group-by key {name} clashes with a column of the correlation SQL"):
         spec_from_rule(corr)

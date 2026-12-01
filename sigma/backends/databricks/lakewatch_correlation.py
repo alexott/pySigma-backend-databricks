@@ -5,24 +5,28 @@ from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
 from sigma.correlations import (
+    SigmaCorrelationCondition,
     SigmaCorrelationConditionOperator,
     SigmaCorrelationRule,
     SigmaCorrelationType,
     SigmaRuleReference,
 )
-from sigma.rule import SigmaRule
+from sigma.rule import SigmaRule, SigmaRuleBase
 
 from sigma.backends.databricks.lakewatch_output import escape_title
 
 # Placeholder that finalize_output_lakewatch replaces with the quoted final names of the base rules.
 RULE_NAMES_MARKER = "__SIGMA_CORRELATION_RULE_NAMES__"
+# Placeholder for the WHEN ... THEN ... list of the sigma_rule CASE (final rule name -> Sigma rule label).
+SIGMA_RULE_MARKER = "__SIGMA_CORRELATION_RULE_LABELS__"
 # Suppression end of signal-only base rules (generate: false): they write signals but never alert.
 SUPPRESS_UNTIL = "9999-12-31T23:59:59Z"
 # Columns (and the window name) the correlation SQL adds itself; a group-by or value key with one
 # of these names would give duplicate columns (Spark compares column names case-insensitively).
 RESERVED_COLUMNS = frozenset({
     "rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules",
-    "window_rules", "g"})
+    "window_rules", "g", "window", "rule_count", "value_sum", "value_avg", "value_percentile", "value_median",
+    "sigma_rule", "start", "prev_start", "is_new"})
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?)\s*$", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -54,16 +58,27 @@ def format_duration(seconds: int) -> str:
 class CorrelationSpec:
     """A supported correlation reduced to what the SQL and output settings need."""
 
-    kind: str  # "event_count" | "value_count"
+    kind: str  # "event_count" | "value_count" | "temporal"
     keys: Tuple[str, ...]  # context keys, in group-by order
     value_keys: Tuple[str, ...]  # context keys counted for value_count, in ``field`` order
     op: str  # SQL comparison operator
     threshold: int
     seconds: int
     title: str
+    percentile: Optional[int] = None  # value_percentile only
+    extended: Optional[str] = None  # rendered SQL expression of an extended temporal condition
+    negated: bool = False  # the extended condition contains ``not``
+    refs: Tuple[str, ...] = ()  # labels of the referenced Sigma rules, in order
+    depth: int = 1  # chain depth: 1 when every referenced rule is a base rule
 
 
-def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_NAMES_MARKER) -> str:
+def rule_label(rule: SigmaRuleBase) -> str:
+    """Label of a Sigma rule in the ``sigma_rule`` column: its name, else its id."""
+    return rule.name or str(rule.id)
+
+
+def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_NAMES_MARKER,
+              rule_labels: str = SIGMA_RULE_MARKER) -> str:
     """Build the SQL that counts the signals of the underlying rules over a sliding window.
 
     For each signal, window ``g`` holds the signals of the same group in the ``timespan`` before
@@ -71,7 +86,8 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     ``HAVING count(*) > 0`` keeps the result empty without ``group-by`` when nothing matches.
     """
     extracted = list(dict.fromkeys([*spec.keys, *spec.value_keys]))
-    cte_columns = ["event_time", "regexp_extract(rule_name, '([^.]+)$', 1) AS rule"]
+    cte_columns = ["event_time", "regexp_extract(rule_name, '([^.]+)$', 1) AS rule",
+                   f"CASE rule_name {rule_labels} END AS sigma_rule"]
     cte_columns += [f"get_json_object(context, '$.{k}') AS `{k}`" for k in extracted]
     keys = [f"`{k}`" for k in spec.keys]
     window_columns = ["*", "count(*) OVER g AS event_count"]
@@ -79,7 +95,9 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
         values = [f"`{k}`" for k in spec.value_keys]
         value = values[0] if len(values) == 1 else f"struct({', '.join(values)})"
         window_columns.append(f"size(collect_set({value}) OVER g) AS value_count")
-    window_columns += ["min(event_time) OVER g AS window_start", "collect_set(rule) OVER g AS window_rules"]
+    if spec.kind == "temporal":
+        window_columns.append("size(collect_set(sigma_rule) OVER g) AS rule_count")
+    window_columns += ["min(event_time) OVER g AS window_start", "collect_set(sigma_rule) OVER g AS window_rules"]
     partition = f"PARTITION BY {', '.join(keys)} " if keys else ""
     window = (f"WINDOW g AS ({partition}ORDER BY event_time "
               f"RANGE BETWEEN INTERVAL {spec.seconds} SECONDS PRECEDING AND CURRENT ROW)")
@@ -88,6 +106,8 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
     select.append("max(event_count) AS event_count")
     if spec.kind == "value_count":
         select.append("max(value_count) AS value_count")
+    if spec.kind == "temporal":
+        select.append("max(rule_count) AS rule_count")
     select.append("array_join(array_sort(array_distinct(flatten(collect_list(window_rules)))), ', ') AS rules")
     lines = [
         "WITH sig AS (",
@@ -107,7 +127,7 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
         ")",
         f"SELECT {', '.join(select)}",
         "FROM w",
-        f"WHERE {spec.kind} {spec.op} {spec.threshold}",
+        f"WHERE {'rule_count' if spec.kind == 'temporal' else spec.kind} {spec.op} {spec.threshold}",
     ]
     if keys:
         lines.append(f"GROUP BY {', '.join(keys)}")
@@ -134,6 +154,8 @@ def correlation_context(spec: CorrelationSpec) -> Dict[str, str]:
     names = [*spec.keys, "event_count"]
     if spec.kind == "value_count":
         names.append("value_count")
+    elif spec.kind == "temporal" and spec.extended is None:
+        names.append("rule_count")
     names += ["window_start", "window_end", "rules"]
     return {name: f"{{{name}}}" for name in names}
 
@@ -162,14 +184,18 @@ def condition_warning(spec: CorrelationSpec) -> Optional[str]:
 
 def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     """Reduce a pySigma correlation rule to a spec, raising ValueError for unsupported ones."""
-    if rule.type not in (SigmaCorrelationType.EVENT_COUNT, SigmaCorrelationType.VALUE_COUNT):
+    if rule.type not in (SigmaCorrelationType.EVENT_COUNT, SigmaCorrelationType.VALUE_COUNT,
+                         SigmaCorrelationType.TEMPORAL):
         raise ValueError(
             f"correlation type {rule.type.name.lower()} not supported by the lakewatch format "
-            "(supported: event_count, value_count)"
+            "(supported: event_count, value_count, temporal)"
         )
-    if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in rule.rules):
+    references = rule.referenced_rules
+    if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in references):
         raise ValueError("correlation rules that reference other correlation rules are not supported yet")
     condition = rule.condition
+    if not isinstance(condition, SigmaCorrelationCondition):
+        raise ValueError("extended conditions are not supported yet")
     is_value = rule.type == SigmaCorrelationType.VALUE_COUNT
     keys = tuple(context_key(f) for f in rule.group_by or [])
     fieldref = condition.fieldref if is_value and condition.fieldref else []
@@ -182,13 +208,14 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
                 f"{what} {key} clashes with a column of the correlation SQL "
                 f"(reserved: {', '.join(sorted(RESERVED_COLUMNS))})")
     return CorrelationSpec(
-        kind="value_count" if is_value else "event_count",
+        kind=rule.type.name.lower(),
         keys=keys,
         value_keys=value_keys,
         op=_OPS[condition.op],
         threshold=condition.count,
         seconds=rule.timespan.seconds,
         title=rule.title,
+        refs=tuple(rule_label(ref.rule) for ref in references),
     )
 
 

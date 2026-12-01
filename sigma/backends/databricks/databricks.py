@@ -55,6 +55,7 @@ from .field_paths import FieldPath, UnknownFieldError, resolve_schema_path, spli
 from .json_text import json_escape_string, looks_like_json
 from .lakewatch_correlation import (
     RULE_NAMES_MARKER,
+    SIGMA_RULE_MARKER,
     SUPPRESS_UNTIL,
     CorrelationSpec,
     build_sql,
@@ -616,9 +617,9 @@ class DatabricksBackend(TextQueryBackend):
         if message is not None:
             with self._recording_warnings(result):
                 warnings.warn(message, UserWarning, stacklevel=2)
-        base_ids = [self._base_rule_key(ref.rule) for ref in rule.rules]
+        base_ids = [self._base_rule_key(ref.rule) for ref in rule.referenced_rules]
         return [json.dumps({"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
-                            "report_key": key, "correlation": {"base_ids": base_ids}})]
+                            "report_key": key, "correlation": {"base_ids": base_ids, "labels": list(spec.refs)}})]
 
     @staticmethod
     def _base_rule_key(rule: Any) -> str:
@@ -2494,21 +2495,27 @@ class DatabricksBackend(TextQueryBackend):
         It fails when none of its base rules has a document or the final SQL is too large:
         collected under ``-s`` (the document is dropped), raised otherwise.
         """
-        names = [n for base_id in envelope["correlation"]["base_ids"] for n in base_names.get(base_id, [])]
+        correlation = envelope["correlation"]
+        pairs = [(n, label) for base_id, label in zip(correlation["base_ids"], correlation["labels"], strict=True)
+                 for n in base_names.get(base_id, [])]
+        names = [n for n, _ in pairs]
         catalog, schema = (self.catalog_name or "").strip(), (self.schema_name or "").strip()
         reason: Optional[str] = None
         if not names:
             reason = "no converted base rules"
         else:
             batch = envelope["doc"]["batch"]["sql"]
-            batch["query"] = batch["query"].replace(
-                RULE_NAMES_MARKER, ", ".join(sql_string_literal(f"{catalog}.{schema}.{n}") for n in names))
+            qualified = [sql_string_literal(f"{catalog}.{schema}.{n}") for n in names]
+            whens = " ".join(f"WHEN {q} THEN {sql_string_literal(label)}"
+                             for q, (_, label) in zip(qualified, pairs, strict=True))
+            batch["query"] = batch["query"].replace(RULE_NAMES_MARKER, ", ".join(qualified)).replace(
+                SIGMA_RULE_MARKER, whens)
             size = len(batch["query"].encode("utf-8"))
             if size > V2_SQL_MAX_BYTES:
                 reason = f"query is {size} bytes, over the Lakewatch limit of {V2_SQL_MAX_BYTES} bytes"
         key = envelope["report_key"]
         if reason is None:
-            missing = [f"{ref.rule.title} ({profile})" for ref in self._correlation_rules[key].rules
+            missing = [f"{ref.rule.title} ({profile})" for ref in self._correlation_rules[key].referenced_rules
                        for profile in self._report.failed_profiles(ref.rule)]
             if missing:
                 self._report.add_note(key, f"base rules missing for: {', '.join(missing)}")
