@@ -238,7 +238,9 @@ def test_correlation_document():
     sql = corr["batch"]["sql"]["query"]
     assert "FROM `c`.`__lakewatch`.`signals`" in sql
     assert f"rule_name IN ('c.s.{base['rule_name']}')" in sql
-    assert "HAVING count(DISTINCT `eventName`) >= 15" in sql
+    assert "size(collect_set(`eventName`) OVER g) AS value_count" in sql
+    assert "RANGE BETWEEN INTERVAL 600 SECONDS PRECEDING AND CURRENT ROW" in sql
+    assert "WHERE value_count >= 15\nGROUP BY `userIdentity_arn`\nHAVING count(*) > 0" in sql
     assert corr["rule_name"] == "denied_sweep"
     assert corr["output"]["summary"] == "Denied Sweep by {userIdentity_arn}"
     assert corr["output"]["context"] == {
@@ -306,7 +308,7 @@ def test_event_count_document():
         "        field: eventName\n", "")
     _, doc = _docs(backend(schedule="1h", extend_lookback="2h"), BASE + corr)
     sql = doc["batch"]["sql"]["query"]
-    assert "HAVING count(*) >= 15" in sql
+    assert "WHERE event_count >= 15\nGROUP BY `userIdentity_arn`\nHAVING count(*) > 0" in sql
     assert "value_count" not in doc["output"]["context"]
     assert doc["timerange"]["extend_lookback"] == "2h"
     assert doc["deduplication_time_window"] == "3h"
@@ -532,3 +534,47 @@ def test_plain_conversion_error_of_correlation_is_collected(monkeypatch):
     b.convert(SigmaCollection.from_yaml(BASE + CORR), "lakewatch")
     record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
     assert record["status"] == "failed" and "no workspace document" in record["reason"]
+
+
+# --- Sigma spec compliance -------------------------------------------------------------------
+
+
+def _convert_recording(text: str, **kwargs):
+    b = backend(**kwargs)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        docs = _docs(b, text)
+    return b, docs, [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+
+
+def test_sub_minute_timespan_converts():
+    b, docs, _ = _convert_recording(BASE + CORR.replace("timespan: 10m", "timespan: 10s"))
+    sql = docs[1]["batch"]["sql"]["query"]
+    assert "RANGE BETWEEN INTERVAL 10 SECONDS PRECEDING AND CURRENT ROW" in sql
+
+
+def test_list_field_converts():
+    text = BASE + CORR.replace("        field: eventName\n",
+                               "        field:\n            - eventName\n            - sourceIPAddress\n")
+    _, (base, corr), _ = _convert_recording(text)
+    assert base["output"]["context"]["sourceIPAddress"] == "{sigma_corr_sourceIPAddress}"
+    assert base["output"]["context"]["eventName"] == "{sigma_corr_eventName}"
+    sql = corr["batch"]["sql"]["query"]
+    assert "size(collect_set(struct(`eventName`, `sourceIPAddress`)) OVER g) AS value_count" in sql
+
+
+@pytest.mark.parametrize("cond, op", [("neq: 15", "<>"), ("lt: 15", "<"), ("lte: 15", "<=")])
+def test_low_condition_converts_with_warning(cond, op):
+    text = BASE + CORR.replace("gte: 15", cond)
+    b, (_, corr), caught = _convert_recording(text, collect_errors=True)
+    assert f"WHERE value_count {op} 15" in corr["batch"]["sql"]["query"]
+    message = f"correlation Denied Sweep: condition {op} 15 on a sliding window can match far more than intended"
+    assert caught.count(message) == 1
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
+    assert record["status"] == "converted"
+    assert record["results"][0]["warnings"] == [message]
+
+
+def test_gte_condition_has_no_warning():
+    _, _, caught = _convert_recording(BASE + CORR)
+    assert not [m for m in caught if "sliding window" in m]

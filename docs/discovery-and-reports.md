@@ -128,8 +128,8 @@ rules:
   rule converted for only some profiles. With `-s` it is `failed` with one of these reasons:
   `correlation type <type> not supported by the lakewatch format (supported: event_count,
   value_count)`, `correlation rules that reference other correlation rules are not supported yet`,
-  `timespan <spec> is shorter than one minute`, `group-by key <key> clashes with a column of the
-  correlation SQL (reserved: ...)` (or `value_count field key <key> ...`), `correlation rules are not supported with -O
+  `group-by key <key> clashes with a column of the correlation SQL (reserved: ...)` (or
+  `value_count field key <key> ...`), `correlation rules are not supported with -O
   target=content_pack`, `correlation rules need Lakewatch parsed tables (-O parsers=...), not OCSF
   mode`, or `no converted base rules`. In `content_pack` and OCSF mode, a base rule with
   `generate: false` is `skipped` with the reason `referenced by a correlation rule (content_pack)`

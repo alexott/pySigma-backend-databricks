@@ -8,11 +8,15 @@ All notable changes to this project are documented in this file. The format is b
 ### Added
 
 - **Correlation rules in the `lakewatch` format.** `event_count` and `value_count` correlations
-  convert to a Lakewatch rule over `` `<catalog>`.`__lakewatch`.`signals` `` with a tumbling
-  `window(...)` and a `HAVING` threshold. This is for `target=workspace` in parsed mode
-  (`-O parsers=...`). Chains, a timespan under 1 minute, other correlation types, `content_pack` and
-  OCSF mode are rejected with a reason, and so is a `group-by` or value key named like a column the
-  correlation SQL adds (`rule`, `time`, `event_count`, ...). See the README section "Correlation rules (Lakewatch)".
+  convert to a Lakewatch rule over `` `<catalog>`.`__lakewatch`.`signals` `` with a sliding window
+  (`RANGE BETWEEN INTERVAL <seconds> SECONDS PRECEDING AND CURRENT ROW`) per group: a burst is
+  found wherever it starts. All Sigma conditions (`gt`, `gte`, `lt`, `lte`, `eq`, `neq`) and
+  timespans in seconds are supported; a `value_count` with a list `field` counts distinct value
+  combinations. `lt`, `lte` and `neq` convert with a `UserWarning`, as a sliding window can match far
+  more than intended with them. This is for `target=workspace` in parsed mode (`-O parsers=...`).
+  Chains, other correlation types, `content_pack` and OCSF mode are rejected with a reason, and so
+  is a `group-by` or value key named like a column the correlation SQL adds (`rule`, `time`,
+  `event_count`, ...). See the README section "Correlation rules (Lakewatch)".
 - A base rule of a correlation writes the context keys the correlation needs (`group-by`, value and
   alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over its run window, and
   suppressed (`suppress_until_time`) when the correlation has `generate: false`.

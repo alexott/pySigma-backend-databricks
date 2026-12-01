@@ -18,10 +18,11 @@ from sigma.backends.databricks.lakewatch_output import escape_title
 RULE_NAMES_MARKER = "__SIGMA_CORRELATION_RULE_NAMES__"
 # Suppression end of signal-only base rules (generate: false): they write signals but never alert.
 SUPPRESS_UNTIL = "9999-12-31T23:59:59Z"
-# Columns the correlation SQL adds itself; a group-by or value key with one of these names
-# would give duplicate columns (Spark compares column names case-insensitively).
-RESERVED_COLUMNS = frozenset(
-    {"rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules"})
+# Columns (and the window name) the correlation SQL adds itself; a group-by or value key with one
+# of these names would give duplicate columns (Spark compares column names case-insensitively).
+RESERVED_COLUMNS = frozenset({
+    "rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules",
+    "window_rules", "g"})
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?)\s*$", re.IGNORECASE)
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -49,23 +50,13 @@ def format_duration(seconds: int) -> str:
     return f"{seconds}s"
 
 
-def spark_interval(seconds: int) -> str:
-    """Format seconds as a Spark ``window`` duration; windows under a minute are rejected."""
-    if seconds < 60:
-        raise ValueError(f"Correlation timespan must be at least 60 seconds, got {seconds}s")
-    for unit, size in (("days", 86400), ("hours", 3600), ("minutes", 60)):
-        if seconds % size == 0:
-            return f"{seconds // size} {unit}"
-    return f"{seconds} seconds"
-
-
 @dataclass(frozen=True)
 class CorrelationSpec:
     """A supported correlation reduced to what the SQL and output settings need."""
 
     kind: str  # "event_count" | "value_count"
     keys: Tuple[str, ...]  # context keys, in group-by order
-    value_key: Optional[str]  # context key counted for value_count
+    value_keys: Tuple[str, ...]  # context keys counted for value_count, in ``field`` order
     op: str  # SQL comparison operator
     threshold: int
     seconds: int
@@ -73,37 +64,54 @@ class CorrelationSpec:
 
 
 def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_NAMES_MARKER) -> str:
-    """Build the SQL that counts signals of the underlying rules per window and group."""
-    extracted = list(spec.keys)
-    if spec.value_key and spec.value_key not in extracted:
-        extracted.append(spec.value_key)
+    """Build the SQL that counts the signals of the underlying rules over a sliding window.
+
+    For each signal, window ``g`` holds the signals of the same group in the ``timespan`` before
+    it. Rows whose window meets the condition are reduced to one row per group;
+    ``HAVING count(*) > 0`` keeps the result empty without ``group-by`` when nothing matches.
+    """
+    extracted = list(dict.fromkeys([*spec.keys, *spec.value_keys]))
     cte_columns = ["event_time", "regexp_extract(rule_name, '([^.]+)$', 1) AS rule"]
     cte_columns += [f"get_json_object(context, '$.{k}') AS `{k}`" for k in extracted]
-    window = f"window(event_time, '{spark_interval(spec.seconds)}')"
     keys = [f"`{k}`" for k in spec.keys]
-    select = ["max(event_time) AS time", "window.start AS window_start", "window.end AS window_end"]
-    select += keys
+    window_columns = ["*", "count(*) OVER g AS event_count"]
     if spec.kind == "value_count":
-        count_expr = f"count(DISTINCT `{spec.value_key}`)"
-        select.append(f"{count_expr} AS value_count")
-    else:
-        count_expr = "count(*)"
-    select.append("count(*) AS event_count")
-    select.append("array_join(array_sort(collect_set(rule)), ', ') AS rules")
+        values = [f"`{k}`" for k in spec.value_keys]
+        value = values[0] if len(values) == 1 else f"struct({', '.join(values)})"
+        window_columns.append(f"size(collect_set({value}) OVER g) AS value_count")
+    window_columns += ["min(event_time) OVER g AS window_start", "collect_set(rule) OVER g AS window_rules"]
+    partition = f"PARTITION BY {', '.join(keys)} " if keys else ""
+    window = (f"WINDOW g AS ({partition}ORDER BY event_time "
+              f"RANGE BETWEEN INTERVAL {spec.seconds} SECONDS PRECEDING AND CURRENT ROW)")
+    select = ["max(event_time) AS time", "min(window_start) AS window_start", "max(event_time) AS window_end"]
+    select += keys
+    select.append("max(event_count) AS event_count")
+    if spec.kind == "value_count":
+        select.append("max(value_count) AS value_count")
+    select.append("array_join(array_sort(array_distinct(flatten(collect_list(window_rules)))), ', ') AS rules")
     lines = [
         "WITH sig AS (",
         f"SELECT DISTINCT {', '.join(cte_columns)}",
         f"FROM {signals_table}",
         f"WHERE IN_TIMERANGE(event_time) AND rule_name IN ({rule_names})",
-        ")",
-        f"SELECT {', '.join(select)}",
+        "),",
+        "w AS (",
+        f"SELECT {', '.join(window_columns)}",
         "FROM sig",
     ]
     not_null = [f"`{k}` IS NOT NULL" for k in extracted]
     if not_null:
         lines.append(f"WHERE {' AND '.join(not_null)}")
-    lines.append(f"GROUP BY {', '.join([window, *keys])}")
-    lines.append(f"HAVING {count_expr} {spec.op} {spec.threshold}")
+    lines += [
+        window,
+        ")",
+        f"SELECT {', '.join(select)}",
+        "FROM w",
+        f"WHERE {spec.kind} {spec.op} {spec.threshold}",
+    ]
+    if keys:
+        lines.append(f"GROUP BY {', '.join(keys)}")
+    lines.append("HAVING count(*) > 0")
     return "\n".join(lines)
 
 
@@ -136,7 +144,18 @@ _OPS = {
     SigmaCorrelationConditionOperator.LT: "<",
     SigmaCorrelationConditionOperator.LTE: "<=",
     SigmaCorrelationConditionOperator.EQ: "=",
+    SigmaCorrelationConditionOperator.NEQ: "<>",
 }
+# Conditions that a window with few signals meets: one exists around almost any signal.
+_LOW_OPS = frozenset({"<", "<=", "<>"})
+
+
+def condition_warning(spec: CorrelationSpec) -> Optional[str]:
+    """Return a warning for conditions (``<``, ``<=``, ``<>``) that a sliding window meets too easily."""
+    if spec.op not in _LOW_OPS:
+        return None
+    return (f"correlation {spec.title}: condition {spec.op} {spec.threshold} on a sliding window "
+            "can match far more than intended")
 
 
 def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
@@ -148,13 +167,13 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
         )
     if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in rule.rules):
         raise ValueError("correlation rules that reference other correlation rules are not supported yet")
-    if rule.timespan.seconds < 60:
-        raise ValueError(f"timespan {rule.timespan.spec} is shorter than one minute")
     condition = rule.condition
     is_value = rule.type == SigmaCorrelationType.VALUE_COUNT
     keys = tuple(context_key(f) for f in rule.group_by or [])
-    value_key = context_key(condition.fieldref) if is_value and condition.fieldref else None
-    named = [("group-by key", k) for k in keys] + ([("value_count field key", value_key)] if value_key else [])
+    fieldref = condition.fieldref if is_value and condition.fieldref else []
+    fields = [fieldref] if isinstance(fieldref, str) else list(fieldref)
+    value_keys = tuple(dict.fromkeys(context_key(f) for f in fields))
+    named = [("group-by key", k) for k in keys] + [("value_count field key", k) for k in value_keys]
     for what, key in named:
         if key.lower() in RESERVED_COLUMNS:
             raise ValueError(
@@ -163,7 +182,7 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     return CorrelationSpec(
         kind="value_count" if is_value else "event_count",
         keys=keys,
-        value_key=value_key,
+        value_keys=value_keys,
         op=_OPS[condition.op],
         threshold=condition.count,
         seconds=rule.timespan.seconds,
@@ -204,8 +223,10 @@ def correlation_keys(rule: SigmaRule) -> Dict[str, str]:
         seen.add(id(corr))
         names = list(corr.group_by or [])
         fieldref = getattr(corr.condition, "fieldref", None) if corr.condition else None
-        if fieldref:
+        if isinstance(fieldref, str):
             names.append(fieldref)
+        elif fieldref:
+            names.extend(fieldref)
         aliases = corr.aliases.aliases if corr.aliases else {}
         for name in names:
             if name in aliases:

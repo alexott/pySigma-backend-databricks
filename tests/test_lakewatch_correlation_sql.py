@@ -9,6 +9,7 @@ from sigma.backends.databricks.lakewatch_correlation import (
     RULE_NAMES_MARKER,
     CorrelationSpec,
     build_sql,
+    condition_warning,
     context_key,
     correlation_context,
     correlation_keys,
@@ -16,12 +17,11 @@ from sigma.backends.databricks.lakewatch_correlation import (
     correlation_summary,
     duration_seconds,
     format_duration,
-    spark_interval,
     spec_from_rule,
 )
 
-VC = CorrelationSpec("value_count", ("userIdentity_arn",), "eventName", ">=", 15, 600, "Sweep")
-EC = CorrelationSpec("event_count", ("caller",), None, ">=", 5, 60, "Burst")
+VC = CorrelationSpec("value_count", ("userIdentity_arn",), ("eventName",), ">=", 15, 600, "Sweep")
+EC = CorrelationSpec("event_count", ("caller",), (), ">=", 5, 60, "Burst")
 
 
 def test_context_key():
@@ -35,10 +35,6 @@ def test_durations():
     assert duration_seconds("7 days") == 604800
     assert format_duration(87000) == "1450m"
     assert format_duration(86400) == "1d"
-    assert spark_interval(600) == "10 minutes"
-    assert spark_interval(90) == "90 seconds"
-    with pytest.raises(ValueError):
-        spark_interval(30)
     with pytest.raises(ValueError):
         duration_seconds("soon")
 
@@ -51,23 +47,63 @@ def test_value_count_sql():
     assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
     assert "get_json_object(context, '$.eventName') AS `eventName`" in sql
     assert "`userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL" in sql
-    assert "GROUP BY window(event_time, '10 minutes'), `userIdentity_arn`" in sql
-    assert "HAVING count(DISTINCT `eventName`) >= 15" in sql
-    assert "count(DISTINCT `eventName`) AS value_count" in sql
-    assert sql.index("IN_TIMERANGE") < sql.index(")\nSELECT")  # filter inside the CTE
+    assert "count(*) OVER g AS event_count" in sql
+    assert "size(collect_set(`eventName`) OVER g) AS value_count" in sql
+    assert "min(event_time) OVER g AS window_start" in sql
+    assert "collect_set(rule) OVER g AS window_rules" in sql
+    assert ("WINDOW g AS (PARTITION BY `userIdentity_arn` ORDER BY event_time "
+            "RANGE BETWEEN INTERVAL 600 SECONDS PRECEDING AND CURRENT ROW)") in sql
+    assert ("SELECT max(event_time) AS time, min(window_start) AS window_start, max(event_time) AS window_end, "
+            "`userIdentity_arn`, max(event_count) AS event_count, max(value_count) AS value_count, "
+            "array_join(array_sort(array_distinct(flatten(collect_list(window_rules)))), ', ') AS rules") in sql
+    assert "FROM w\nWHERE value_count >= 15\nGROUP BY `userIdentity_arn`\nHAVING count(*) > 0" in sql
+    assert "window(" not in sql
+    assert sql.index("IN_TIMERANGE") < sql.index("),\nw AS (")  # filter inside the first CTE
+
+
+def test_value_count_sql_two_fields():
+    spec = CorrelationSpec("value_count", ("k",), ("a", "b"), ">", 2, 60, "Two")
+    sql = build_sql(spec, "t")
+    assert "get_json_object(context, '$.a') AS `a`, get_json_object(context, '$.b') AS `b`" in sql
+    assert "size(collect_set(struct(`a`, `b`)) OVER g) AS value_count" in sql
+    assert "`k` IS NOT NULL AND `a` IS NOT NULL AND `b` IS NOT NULL" in sql
+    assert "WHERE value_count > 2" in sql
+
+
+def test_value_count_sql_value_key_is_group_key():
+    spec = CorrelationSpec("value_count", ("k",), ("k",), ">", 2, 60, "Same")
+    sql = build_sql(spec, "t")
+    assert sql.count("AS `k`") == 1
 
 
 def test_event_count_sql_and_no_group_by():
     sql = build_sql(EC, "t")
-    assert "HAVING count(*) >= 5" in sql and "value_count" not in sql
-    bare = build_sql(CorrelationSpec("event_count", (), None, ">", 3, 3600, "X"), "t")
-    assert "GROUP BY window(event_time, '1 hours')\n" in bare + "\n"
+    assert "WHERE event_count >= 5" in sql and "value_count" not in sql
+    assert "RANGE BETWEEN INTERVAL 60 SECONDS PRECEDING AND CURRENT ROW" in sql
+    bare = build_sql(CorrelationSpec("event_count", (), (), ">", 3, 3600, "X"), "t")
+    assert "WINDOW g AS (ORDER BY event_time RANGE BETWEEN INTERVAL 3600 SECONDS PRECEDING AND CURRENT ROW)" in bare
+    assert "PARTITION BY" not in bare and "GROUP BY" not in bare
+    assert bare.endswith("FROM w\nWHERE event_count > 3\nHAVING count(*) > 0")
     assert "IS NOT NULL" not in bare
+    assert "max(event_time) AS window_end, max(event_count) AS event_count" in bare
+
+
+def test_sub_minute_timespan_sql():
+    sql = build_sql(CorrelationSpec("event_count", ("k",), (), ">", 3, 10, "X"), "t")
+    assert "RANGE BETWEEN INTERVAL 10 SECONDS PRECEDING AND CURRENT ROW" in sql
+
+
+def test_condition_warning():
+    assert condition_warning(VC) is None
+    assert condition_warning(CorrelationSpec("event_count", (), (), ">", 3, 60, "X")) is None
+    for op in ("<", "<=", "<>"):
+        message = condition_warning(CorrelationSpec("event_count", (), (), op, 3, 60, "X"))
+        assert message == f"correlation X: condition {op} 3 on a sliding window can match far more than intended"
 
 
 def test_output_helpers():
     assert correlation_summary(VC) == "Sweep by {userIdentity_arn}"
-    assert correlation_summary(CorrelationSpec("event_count", (), None, ">", 3, 60, "X")) == "X"
+    assert correlation_summary(CorrelationSpec("event_count", (), (), ">", 3, 60, "X")) == "X"
     assert list(correlation_context(VC)) == [
         "userIdentity_arn",
         "event_count",
@@ -128,16 +164,31 @@ def _load(*docs):
 def test_spec_value_count():
     corr = _load(BASE, _corr("C"))[1]
     assert spec_from_rule(corr) == CorrelationSpec(
-        "value_count", ("userIdentity_arn",), "eventName", ">=", 15, 600, "C"
+        "value_count", ("userIdentity_arn",), ("eventName",), ">=", 15, 600, "C"
     )
+
+
+def test_spec_value_count_list_field():
+    corr = _load(BASE, _corr("C", field="[eventName, sourceIPAddress]"))[1]
+    assert spec_from_rule(corr).value_keys == ("eventName", "sourceIPAddress")
+
+
+def test_spec_seconds_and_neq():
+    corr = _load(BASE, _corr("C", timespan="10s", cond="neq: 4"))[1]
+    spec = spec_from_rule(corr)
+    assert (spec.seconds, spec.op, spec.threshold) == (10, "<>", 4)
+    assert condition_warning(spec) == (
+        "correlation C: condition <> 4 on a sliding window can match far more than intended")
+    spec = spec_from_rule(_load(BASE, _corr("C", cond="lt: 2"))[1])
+    assert spec.op == "<" and condition_warning(spec)
 
 
 def test_spec_event_count_no_group_by():
     corr = _load(BASE, _corr("C", rtype="event_count", group_by="[]", cond="gt: 3", field=None))[1]
-    assert spec_from_rule(corr) == CorrelationSpec("event_count", (), None, ">", 3, 600, "C")
+    assert spec_from_rule(corr) == CorrelationSpec("event_count", (), (), ">", 3, 600, "C")
 
 
-def test_spec_rejects_temporal_short_and_chains():
+def test_spec_rejects_temporal_and_chains():
     rules = _load(BASE, OTHER, _corr("T", rtype="temporal", ref="base, other", cond="gte: 2", field=None))
     with pytest.raises(
         ValueError,
@@ -145,9 +196,6 @@ def test_spec_rejects_temporal_short_and_chains():
         r"\(supported: event_count, value_count\)",
     ):
         spec_from_rule(rules[2])
-    rules = _load(BASE, _corr("S", timespan="30s"))
-    with pytest.raises(ValueError, match="timespan 30s is shorter than one minute"):
-        spec_from_rule(rules[1])
     rules = _load(BASE, _corr("C"), _corr("Chain", ref="c"))
     with pytest.raises(ValueError, match="reference other correlation rules are not supported yet"):
         spec_from_rule(rules[2])
@@ -188,6 +236,12 @@ def test_keys_alias_missing_mapping():
         correlation_keys(rules[0])
 
 
+def test_keys_list_field():
+    rules = _load(BASE, _corr("C", field="[eventName, sourceIPAddress]"))
+    assert correlation_keys(rules[0]) == {
+        "userIdentity_arn": "userIdentity.arn", "eventName": "eventName", "sourceIPAddress": "sourceIPAddress"}
+
+
 def test_keys_union_of_two_correlations():
     rules = _load(BASE, _corr("C"), _corr("D", group_by="[sourceIPAddress]", rtype="event_count", field=None))
     assert correlation_keys(rules[0]) == {
@@ -223,7 +277,8 @@ def test_keys_alias_uses_context_key(alias, key):
     assert spec_from_rule(rules[1]).keys == (key,)
 
 
-RESERVED = ["rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules"]
+RESERVED = ["rule", "event_time", "time", "window_start", "window_end", "event_count", "value_count", "rules",
+            "window_rules", "g"]
 
 
 @pytest.mark.parametrize("name", [*RESERVED, "Event_Count"])
@@ -241,15 +296,19 @@ def test_spec_rejects_reserved_alias_and_value_key():
     corr = _load(BASE, _corr("C", field="event_time"))[1]
     with pytest.raises(ValueError, match="value_count field key event_time clashes"):
         spec_from_rule(corr)
+    corr = _load(BASE, _corr("C", field="[eventName, window_rules]"))[1]
+    with pytest.raises(ValueError, match="value_count field key window_rules clashes"):
+        spec_from_rule(corr)
 
 
 def test_sql_quotes_key_identifiers():
     sql = build_sql(VC, "t")
     assert "get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`" in sql
-    assert "GROUP BY window(event_time, '10 minutes'), `userIdentity_arn`" in sql
+    assert "PARTITION BY `userIdentity_arn` ORDER BY event_time" in sql
+    assert "GROUP BY `userIdentity_arn`" in sql
     assert "`userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL" in sql
-    assert "HAVING count(DISTINCT `eventName`) >= 15" in sql
-    assert "window.end AS window_end, `userIdentity_arn`, count(DISTINCT" in sql
+    assert "collect_set(`eventName`) OVER g" in sql
+    assert "max(event_time) AS window_end, `userIdentity_arn`, max(event_count)" in sql
 
 
 def test_keys_collision_case_insensitive():

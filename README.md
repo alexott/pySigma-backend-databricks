@@ -166,8 +166,17 @@ over signals, as Lakewatch correlations do:
   `deduplication: DEDUPLICATION_ENABLED` and a `deduplication_time_window` equal to its run window
   (`schedule` plus `extend_lookback`), so overlapping runs don't write a signal twice.
 * The *correlation rule* reads `` `<catalog>`.`__lakewatch`.`signals` `` for the rules of its base
-  rules (one per converted profile). It groups with a tumbling `window(event_time, <timespan>)`,
-  and the threshold is a `HAVING` clause.
+  rules (one per converted profile). It uses a sliding window: for each signal, window `g` holds
+  the signals of the same group in the `timespan` before it (`RANGE BETWEEN INTERVAL <seconds>
+  SECONDS PRECEDING AND CURRENT ROW`), so a burst is found wherever it starts. The condition
+  (`gt`, `gte`, `lt`, `lte`, `eq`, `neq`) is checked on each window, and the matching windows are
+  reduced to one row per group: `window_start` is the earliest signal of a matching window and
+  `window_end` the latest matching signal. The `timespan` can be given in seconds (`30s`).
+* A `value_count` counts the distinct values of its `field`. With a list of fields it counts the
+  distinct combinations (`size(collect_set(struct(f1, f2)))`), and every field becomes a context key.
+* `lt`, `lte` and `neq` conditions convert with a `UserWarning` (also in the report's result
+  `warnings`): a window with few signals exists around almost any signal, so such a rule can match
+  much more than intended.
 * Each `group-by` and value field becomes a context key of the base rule, with the characters
   outside `[A-Za-z0-9_]` replaced by `_` (`userIdentity.arn` becomes `userIdentity_arn`) and a `_`
   prefix when it starts with a digit. The key is filled from the select column `sigma_corr_<key>`.
@@ -207,18 +216,21 @@ batch:
   sql:
     query: |-
       WITH sig AS (
-      SELECT DISTINCT event_time, regexp_extract(rule_name, '([^.]+)$', 1) AS rule,
-             get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`,
-             get_json_object(context, '$.eventName') AS `eventName`
+      SELECT DISTINCT event_time, regexp_extract(rule_name, '([^.]+)$', 1) AS rule, get_json_object(context, '$.userIdentity_arn') AS `userIdentity_arn`, get_json_object(context, '$.eventName') AS `eventName`
       FROM `main`.`__lakewatch`.`signals`
       WHERE IN_TIMERANGE(event_time) AND rule_name IN ('main.sec.access_denied__aws_cloudtrail')
-      )
-      SELECT max(event_time) AS time, window.start AS window_start, window.end AS window_end,
-             `userIdentity_arn`, count(DISTINCT `eventName`) AS value_count, count(*) AS event_count, ...
+      ),
+      w AS (
+      SELECT *, count(*) OVER g AS event_count, size(collect_set(`eventName`) OVER g) AS value_count, min(event_time) OVER g AS window_start, collect_set(rule) OVER g AS window_rules
       FROM sig
       WHERE `userIdentity_arn` IS NOT NULL AND `eventName` IS NOT NULL
-      GROUP BY window(event_time, '10 minutes'), `userIdentity_arn`
-      HAVING count(DISTINCT `eventName`) >= 15
+      WINDOW g AS (PARTITION BY `userIdentity_arn` ORDER BY event_time RANGE BETWEEN INTERVAL 600 SECONDS PRECEDING AND CURRENT ROW)
+      )
+      SELECT max(event_time) AS time, min(window_start) AS window_start, max(event_time) AS window_end, `userIdentity_arn`, max(event_count) AS event_count, max(value_count) AS value_count, array_join(array_sort(array_distinct(flatten(collect_list(window_rules)))), ', ') AS rules
+      FROM w
+      WHERE value_count >= 15
+      GROUP BY `userIdentity_arn`
+      HAVING count(*) > 0
 deduplication: DEDUPLICATION_ENABLED
 deduplication_time_window: 2890m
 output:
@@ -231,11 +243,11 @@ Limits:
 
 * Only `event_count` and `value_count`, and only for `target=workspace` in parsed mode
   (`-O parsers=...`). `content_pack` and OCSF mode reject correlations.
-* A correlation can't reference another correlation, and the timespan must be at least 1 minute.
-* Windows are tumbling, so a burst that spans a window boundary can be missed.
+* A correlation can't reference another correlation.
 * A `group-by` or value key can't be named like a column the correlation SQL adds (`rule`,
-  `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`, `rules`; in any
-  case): the correlation fails with `group-by key <key> clashes with a column of the correlation SQL`.
+  `event_time`, `time`, `window_start`, `window_end`, `event_count`, `value_count`, `rules`,
+  `window_rules`, `g`; in any case): the correlation fails with
+  `group-by key <key> clashes with a column of the correlation SQL`.
 * A correlation fails with `no converted base rules` when none of its base rules converted. When a
   base rule converted for only some profiles, the correlation uses those, and its report result has
   a `note` naming the missing ones.

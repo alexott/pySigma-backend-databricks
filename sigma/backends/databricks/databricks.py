@@ -58,6 +58,7 @@ from .lakewatch_correlation import (
     SUPPRESS_UNTIL,
     CorrelationSpec,
     build_sql,
+    condition_warning,
     correlation_context,
     correlation_keys,
     correlation_lookback,
@@ -609,8 +610,12 @@ class DatabricksBackend(TextQueryBackend):
             self._report.ensure_record(rule)
             self.errors.append((rule, error))
             return []
-        key, _ = self._report.result(rule, None)
+        key, result = self._report.result(rule, None)
         self._correlation_rules[key] = rule
+        message = condition_warning(spec)
+        if message is not None:
+            with self._recording_warnings(result):
+                warnings.warn(message, UserWarning, stacklevel=2)
         base_ids = [self._base_rule_key(ref.rule) for ref in rule.rules]
         return [json.dumps({"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
                             "report_key": key, "correlation": {"base_ids": base_ids}})]
