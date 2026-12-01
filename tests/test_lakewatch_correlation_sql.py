@@ -217,11 +217,11 @@ def test_spec_temporal_default_condition():
 
 
 def test_spec_rejects_unsupported_type():
-    rules = _load(BASE, OTHER, _corr("T", rtype="temporal_ordered", ref="base, other", cond=None, field=None))
+    rules = _load(BASE, OTHER, _corr("T", rtype="value_percentile", ref="base, other", cond="gte: 2", field="x"))
     with pytest.raises(
         ValueError,
-        match=r"correlation type temporal_ordered not supported by the lakewatch format "
-        r"\(supported: event_count, value_count, temporal, value_sum, value_avg\)",
+        match=r"correlation type value_percentile not supported by the lakewatch format "
+        r"\(supported: event_count, value_count, temporal, value_sum, value_avg, temporal_ordered\)",
     ):
         spec_from_rule(rules[2])
 
@@ -483,3 +483,60 @@ def test_condition_warning_value_types():
 def test_numeric_type_without_field_rejected_by_pysigma(rtype):
     with pytest.raises(Exception, match="without field reference"):
         _load(BASE, _corr("C", rtype=rtype, field=None, cond="gt: 5"))
+
+
+OO = CorrelationSpec("temporal_ordered", ("User",), (), ">=", 2, 3600, "O", refs=("a", "b"))
+
+
+def test_ordered_sql_two_steps():
+    sql = build_sql(OO, "t")
+    for part in ("s1 AS (", "u2 AS (", "c2 AS (", "s2 AS (",
+                 "max(start) OVER (PARTITION BY `User` ORDER BY event_time "
+                 "RANGE BETWEEN INTERVAL 3600 SECONDS PRECEDING AND CURRENT ROW) AS prev_start",
+                 "prev_start >= event_time - INTERVAL 3600 SECONDS", "FROM s2", "'a, b' AS rules",
+                 "sigma_rule = 'a'", "sigma_rule = 'b'", "`User` IS NOT NULL", f"rule_name IN ({RULE_NAMES_MARKER})",
+                 f"CASE rule_name {SIGMA_RULE_MARKER} END AS sigma_rule", "GROUP BY `User`", "HAVING count(*) > 0"):
+        assert part in sql, part
+    assert "s3" not in sql
+    assert list(correlation_context(OO)) == ["User", "window_start", "window_end", "rules"]
+    assert condition_warning(OO) is None
+
+
+def test_ordered_sql_three_steps_no_group_by():
+    spec = CorrelationSpec("temporal_ordered", (), (), ">=", 3, 60, "O", refs=("a", "b", "c"))
+    sql = build_sql(spec, "t")
+    assert "s3 AS (" in sql and "FROM s3" in sql and "'a, b, c' AS rules" in sql
+    assert "PARTITION BY" not in sql and "GROUP BY" not in sql
+    assert "HAVING count(*) > 0" in sql
+
+
+def test_ordered_sql_repeated_rule():
+    spec = CorrelationSpec("temporal_ordered", ("User",), (), ">=", 3, 60, "O", refs=("a", "a", "b"))
+    sql = build_sql(spec, "t")
+    frame = "RANGE BETWEEN INTERVAL 60 SECONDS PRECEDING AND {} ) AS prev_start"
+    c2 = sql[sql.index("c2 AS ("):sql.index("s2 AS (")]
+    c3 = sql[sql.index("c3 AS ("):sql.index("s3 AS (")]
+    assert "AND INTERVAL 1 MICROSECOND PRECEDING)" in c2
+    assert "AND CURRENT ROW)" in c3 and "MICROSECOND" not in c3
+    assert frame  # shape documented above
+
+
+@pytest.mark.parametrize("cond,message", [
+    ("EXT", "temporal_ordered does not support extended conditions"),
+    ("gte: 1", r"temporal_ordered supports only the default condition \(gte 2\)"),
+    ("gt: 2", r"temporal_ordered supports only the default condition \(gte 2\)"),
+])
+def test_spec_ordered_rejects(cond, message):
+    if cond == "EXT":
+        text = EXT.replace("type: temporal", "type: temporal_ordered")
+    else:
+        text = _corr("T", rtype="temporal_ordered", ref="base, other", cond=cond, field=None)
+    with pytest.raises(ValueError, match=message):
+        spec_from_rule(_load(BASE, OTHER, text)[2])
+
+
+def test_spec_ordered_default():
+    spec = spec_from_rule(_load(BASE, OTHER, _corr("T", rtype="temporal_ordered", ref="base, other", cond=None,
+                                                    field=None))[2])
+    assert (spec.kind, spec.refs, spec.keys, spec.seconds) == (
+        "temporal_ordered", ("base", "other"), ("userIdentity_arn",), 600)

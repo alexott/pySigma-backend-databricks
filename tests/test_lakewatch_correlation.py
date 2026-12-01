@@ -356,15 +356,14 @@ def _ocsf_backend(**kwargs) -> DatabricksBackend:
                              **kwargs)
 
 
-ORDERED = CORR.replace("    type: value_count", "    type: temporal_ordered").replace(
-    "    condition:\n        field: eventName\n        gte: 15\n", "")
+ORDERED = CORR.replace("    type: value_count", "    type: value_percentile")
 
 
 @pytest.mark.parametrize("case", ["content_pack", "ocsf", "temporal"])
 def test_content_pack_and_ocsf_and_temporal_rejected(tmp_path, case):
     text = BASE + (ORDERED if case == "temporal" else CORR)
     message = {"content_pack": "target=content_pack", "ocsf": "OCSF mode",
-               "temporal": "correlation type temporal_ordered not supported"}[case]
+               "temporal": "correlation type value_percentile not supported"}[case]
 
     def make(collect: bool) -> DatabricksBackend:
         if case == "content_pack":
@@ -721,7 +720,7 @@ correlation:
     condition:
         gte: 5
 """
-# Parent over the child and a base rule (Task 6 switches the type to temporal_ordered).
+# Parent over the child and a base rule.
 BRUTE_FORCE = """
 ---
 title: Brute Force
@@ -914,3 +913,24 @@ correlation:
     b.convert(SigmaCollection.from_yaml(cycle), "lakewatch")
     assert len(b.errors) == 2
     assert all("correlation reference cycle" in str(e) for _, e in b.errors)
+
+
+def test_spec_example_chain():
+    text = FAILED_LOGIN + SUCCESSFUL_LOGIN + MANY_FAILED_LOGINS + BRUTE_FORCE.replace(
+        "type: temporal", "type: temporal_ordered")
+    docs = _docs(backend(), text)
+    parent = _by_name(docs, "brute_force")
+    sql = parent["batch"]["sql"]["query"]
+    assert "s2 AS (" in sql and "'many_failed_logins, successful_login' AS rules" in sql
+    assert "WHEN 'c.s.many_failed_logins' THEN 'many_failed_logins'" in sql
+    assert "__SIGMA_CORRELATION" not in sql
+    assert list(parent["output"]["context"]) == ["userIdentity_arn", "window_start", "window_end", "rules"]
+
+
+def test_ordered_over_unconverted_base_rule_fails():
+    unmatched = SUCCESSFUL_LOGIN.replace("product: aws\n    service: cloudtrail", "product: nosuchproduct")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + unmatched + BRUTE_FORCE.replace(
+        "- many_failed_logins", "- failed_login").replace("type: temporal", "type: temporal_ordered")), "lakewatch")
+    parent = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
+    assert parent["status"] == "failed" and "no converted base rules: Successful Login" in parent["reason"]
