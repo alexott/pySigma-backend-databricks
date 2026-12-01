@@ -42,7 +42,7 @@ _TOP_KEYS = {
     "unmapped_hint",
     "entries",
 }
-_BLOCK_KEYS = {"match", "conditions", "fields", "unsupported", "event_data", "route"}
+_BLOCK_KEYS = {"match", "conditions", "fields", "unsupported", "event_data", "route", "any_product"}
 _RAW_KEYS = ("column", "entries", "expr")
 _ROUTE_KEYS = {"field", "in", "not_in"}
 _MATCH_KEYS = ("product", "category", "service")
@@ -115,6 +115,9 @@ class LogsourceBlock:
     unsupported: Tuple[str, ...] = ()
     event_data: EventDataNames = ()
     route: Optional[Route] = None
+    # Also match a rule that has no product (a generic Sigma rule, for example a cross-platform
+    # ``category: process_creation`` rule), as long as the other match keys agree.
+    any_product: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,7 @@ class Profile:
         for block in self.logsources:
             if all(
                 (actual := getattr(logsource, key, None)) is not None and actual.lower() == value
+                or (actual is None and key == "product" and block.any_product)
                 for key, value in block.match.items()
             ):
                 if best is None or len(block.match) > len(best.match):
@@ -362,6 +366,11 @@ def _parse_block(
     unsupported = data.get("unsupported", [])
     if not isinstance(unsupported, list) or not all(isinstance(u, str) for u in unsupported):
         raise ProfileError(source, "logsource block: 'unsupported' must be a list of strings")
+    any_product = data.get("any_product", False)
+    if not isinstance(any_product, bool):
+        raise ProfileError(source, "logsource block: 'any_product' must be true or false")
+    if any_product and "product" not in match:
+        raise ProfileError(source, "logsource block: 'any_product' needs a 'product' in 'match'")
     return LogsourceBlock(
         match={k: v.lower() for k, v in match.items()},
         conditions=conditions,
@@ -371,6 +380,7 @@ def _parse_block(
         if "event_data" in data
         else (),
         route=_parse_route(data["route"], source) if "route" in data else None,
+        any_product=any_product,
     )
 
 

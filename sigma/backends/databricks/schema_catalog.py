@@ -7,7 +7,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from sigma.exceptions import SigmaConfigurationError
 
 _BUILTIN_PACKAGE = "sigma.backends.databricks.lakewatch_schemas"
-_BUNDLED_FILES = ("windows_custom.json", "builtin.json")
+_BUNDLED_FILES = ("windows_custom.json", "zeek_custom.json", "linux_sysmon_custom.json", "builtin.json")
 
 
 @dataclass(frozen=True)

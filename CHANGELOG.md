@@ -21,6 +21,18 @@ All notable changes to this project are documented in this file. The format is b
   alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over its run window, and
   suppressed (`suppress_until_time`) when the correlation has `generate: false`.
 - Discovery notes a correlation rule as `correlation rule: converted with the lakewatch format for workspace targets`.
+- **Zeek and Linux Sysmon profiles** for the custom parsers of the Lakewatch parser pack:
+  `zeek_http` (`category: proxy` and `webserver`, `product: zeek` `service: http`), `zeek_dns`
+  (`category: dns_query` and `dns`, `product: zeek` `service: dns`),
+  `linux_sysmon_splunk_process` and `linux_sysmon_splunk_file` (`product: linux`). Their schemas
+  are bundled as `lakewatch_schemas/zeek_custom.json` and `linux_sysmon_custom.json`.
+- **`any_product: true`** on a profile block also matches a Sigma rule with no product (a generic
+  rule). It is set on the Windows Sysmon `process_creation`, `file_event`, `dns_query` and
+  `network_connection` blocks and on the Linux Sysmon `process_creation` and `file_event` blocks,
+  so cross-platform rules convert for both.
+- `okta_system_log` maps `client.userAgent.rawUserAgent`, `client.userAgent.browser`,
+  `client.userAgent.os`, `client.device`, `client.zone` and the country and city of
+  `client.geographicalContext`.
 - **`-O prune_unsupported=true|false`** (default `true`; `DatabricksBackend(prune_unsupported=...)`
   in Python). Fields that a profile lists as `unsupported` are dropped where that only narrows the
   rule (an OR alternative, an AND branch inside an OR). The rule still fails if the field is under

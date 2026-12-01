@@ -37,6 +37,7 @@ logsources:
   - match:
       product: windows
       category: network_connection
+    any_product: true
     conditions:
       EventID: '3'
     event_data: [RuleName, UtcTime, ProcessGuid, ProcessId, Image, User, Protocol, Initiated, SourceIsIpv6, SourceIp, SourceHostname, SourcePort, SourcePortName, DestinationIsIpv6, DestinationIp, DestinationHostname, DestinationPort, DestinationPortName]

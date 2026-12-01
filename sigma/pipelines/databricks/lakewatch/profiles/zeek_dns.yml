@@ -1,0 +1,53 @@
+# Built-in Lakewatch profile for the zeek_dns parser (Zeek dns.log, JSON, one record per DNS
+# query and its answer).
+# Note: requires the custom Zeek parsers (lakewatch/parsers/zeek_*); not a Lakewatch built-in yet.
+# Field-name sources: the Zeek dns.log reference (https://docs.zeek.org/en/master/logs/dns.html)
+# and the SigmaHQ corpus for the dns_query and dns category names.
+# No LGPL Sigma pipeline source was used.
+#
+# Alias notes:
+# - dns_query is the endpoint category (Sysmon EventID 22): QueryName maps to query. Zeek sees the
+#   query on the wire, so it has no process: Image, ProcessId, ProcessGuid and User are
+#   unsupported, and so are QueryStatus and QueryResults (Zeek writes rcode and a list of answers,
+#   in other formats). The converter drops them where that only narrows the rule.
+# - dns is the network category: query maps to query, record_type to qtype_name, src_ip and
+#   dst_ip to id_orig_h and id_resp_h.
+# - The Zeek names (query, qtype_name, rcode_name, id.orig_h, ...) also work, for rules written
+#   for product: zeek, service: dns.
+profile: zeek_dns
+version: 1
+parser: zeek_dns
+entity: id_orig_h
+fields:
+  uid: uid
+  id.orig_h: id_orig_h
+  id.orig_p: id_orig_p
+  id.resp_h: id_resp_h
+  id.resp_p: id_resp_p
+  proto: proto
+  trans_id: trans_id
+  query: query
+  qclass: qclass
+  qclass_name: qclass_name
+  qtype: qtype
+  qtype_name: qtype_name
+  rcode: rcode
+  rcode_name: rcode_name
+  AA: AA
+  TC: TC
+  RD: RD
+  RA: RA
+  rejected: rejected
+  src_ip: id_orig_h
+  src_port: id_orig_p
+  dst_ip: id_resp_h
+  dst_port: id_resp_p
+logsources:
+  - match: {category: dns_query}
+    fields:
+      QueryName: query
+    unsupported: [Image, ProcessId, ProcessGuid, User, QueryStatus, QueryResults]
+  - match: {category: dns}
+    fields:
+      record_type: qtype_name
+  - match: {product: zeek, service: dns}

@@ -17,6 +17,13 @@ fields:
   outcome.result: outcome.result
   outcome.reason: outcome.reason
   client.ipAddress: client.ipAddress
+  client.userAgent.rawUserAgent: client.userAgent.rawUserAgent
+  client.userAgent.browser: client.userAgent.browser
+  client.userAgent.os: client.userAgent.os
+  client.device: client.device
+  client.zone: client.zone
+  client.geographicalContext.country: client.geographicalContext.country
+  client.geographicalContext.city: client.geographicalContext.city
   securityContext.isProxy: securityContext.isProxy
   debugContext.debugData.*: debugContext.debugData.*
 logsources:

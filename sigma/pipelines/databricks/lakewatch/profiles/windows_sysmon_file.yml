@@ -43,6 +43,7 @@ logsources:
   - match:
       product: windows
       category: file_event
+    any_product: true
     conditions:
       EventID: '11'
     event_data: [RuleName, UtcTime, ProcessGuid, ProcessId, Image, TargetFilename, CreationUtcTime, User]

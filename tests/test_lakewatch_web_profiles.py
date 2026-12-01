@@ -204,8 +204,8 @@ def test_routing():
         rules = DatabricksBackend().discover_parsers(SigmaCollection([_rule(category, _sel("cs-method"))]))["rules"]
         return rules[0]["convertible"]
 
-    assert convertible("webserver") == sorted([CLOUDFLARE, GCPLB, AKAMAI, AWSWAF])
-    assert convertible("proxy") == sorted([ZSCALER, UMBRELLA])
+    assert convertible("webserver") == sorted([CLOUDFLARE, GCPLB, AKAMAI, AWSWAF, "zeek_http"])
+    assert convertible("proxy") == sorted([ZSCALER, UMBRELLA, "zeek_http"])
 
 
 # --- akamai_waf and aws_waf_web_acl (split path and query: U1) --------------------------------

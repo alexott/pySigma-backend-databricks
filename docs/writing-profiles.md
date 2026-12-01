@@ -28,6 +28,16 @@ logsources:
     unsupported: [Destination]              # dropped where that only narrows the rule, else fails
 ```
 
+A block's `match` needs every key it lists to equal the rule's logsource. `any_product: true` on a
+block that matches a `product` also accepts a rule with no product, for example a generic
+`category: process_creation` rule for Windows and Linux Sysmon:
+
+```yaml
+logsources:
+  - match: {product: linux, category: process_creation}
+    any_product: true                       # also a rule with category: process_creation and no product
+```
+
 `entity` is a schema path (a column or a nested path, no arrays) or an SQL expression, for example
 `coalesce(nullif(ComputerName, ''), aid)`. An identifier-like value must be a schema path; anything
 else is SQL used verbatim. Every query selects it as `sigma_entity`, and the

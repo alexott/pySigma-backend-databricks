@@ -1,0 +1,1536 @@
+{
+  "generated_at": "2026-12-01T08:45:36Z",
+  "generated_from": "lakewatch@15d22b6",
+  "parsers": {
+    "zeek_conn": {
+      "paths": {
+        "community_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "conn_state": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "duration": {
+          "storage": "column",
+          "type": "DOUBLE"
+        },
+        "history": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ip_proto": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "local_orig": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "local_resp": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "missed_bytes": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "orig_bytes": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "orig_ip_bytes": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "orig_l2_addr": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "orig_pkts": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "proto": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "resp_bytes": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "resp_ip_bytes": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "resp_l2_addr": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "resp_pkts": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "service": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "tunnel_parents": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_dhcp": {
+      "paths": {
+        "assigned_addr": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_addr": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_fqdn": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_port": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "domain": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "duration": {
+          "storage": "column",
+          "type": "DOUBLE"
+        },
+        "host_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lease_time": {
+          "storage": "column",
+          "type": "DOUBLE"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "mac": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "msg_types": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "requested_addr": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_addr": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_port": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uids": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_dns": {
+      "paths": {
+        "AA": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "RA": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "RD": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "TC": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "TTLs": {
+          "element": "DOUBLE",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "Z": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "answers": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "opcode": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "opcode_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "proto": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "qclass": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "qclass_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "qtype": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "qtype_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "query": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "rcode": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "rcode_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "rejected": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "rtt": {
+          "storage": "column",
+          "type": "DOUBLE"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "trans_id": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_events": {
+      "paths": {
+        "fuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "raw_event": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_http": {
+      "paths": {
+        "host": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "info_code": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "info_msg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "method": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "orig_filenames": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "orig_fuids": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "orig_mime_types": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "origin": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "password": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "proxied": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "referrer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "request_body_len": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "resp_filenames": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "resp_fuids": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "resp_mime_types": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "response_body_len": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "status_code": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "status_msg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "tags": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "trans_depth": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "uri": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "user_agent": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "username": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "version": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_inventory": {
+      "paths": {
+        "fuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "host": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "host_p": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "issuer_subject": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "port_num": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "port_proto": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "raw_event": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "serial": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "service": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "software_type": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "subject": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "unparsed_version": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "url": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "version_addl": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "version_major": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "version_minor": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "version_minor2": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "version_minor3": {
+          "storage": "column",
+          "type": "BIGINT"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_kerberos": {
+      "paths": {
+        "cipher": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_cert_fuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_cert_subject": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "error_code": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "error_msg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "forwardable": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "from": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "renewable": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "request_type": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_cert_fuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_cert_subject": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "service": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "success": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "till": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_ntlm": {
+      "paths": {
+        "domainname": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "hostname": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "server_dns_computer_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_nb_computer_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_tree_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "success": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "username": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_quic": {
+      "paths": {
+        "client_initial_dcid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_protocol": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_scid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "history": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "server_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_scid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "version": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_sensor": {
+      "paths": {
+        "acks": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "active_dns_requests": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "active_files": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "active_icmp_conns": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "active_tcp_conns": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "active_timers": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "active_udp_conns": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "bytes_recv": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "dns_requests": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "events_proc": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "events_queued": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "failure_reason": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "files": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "filter": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "fuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "gaps": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "icmp_conns": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "init": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "level": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "location": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "mem": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "node": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "peer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "percent_lost": {
+          "storage": "column",
+          "type": "DOUBLE"
+        },
+        "pkts_proc": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "raw_event": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "reassem_file_size": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "reassem_frag_size": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "reassem_tcp_size": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "reassem_unknown_size": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "success": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "tcp_conns": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "timers": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "ts_delta": {
+          "storage": "column",
+          "type": "DOUBLE"
+        },
+        "udp_conns": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "uid": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_smtp": {
+      "paths": {
+        "cc": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "date": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "first_received": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "from": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "fuids": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "helo": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "in_reply_to": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "is_webmail": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "last_reply": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "mailfrom": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "msg_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "path": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "rcptto": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "reply_to": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "second_received": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "subject": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "tls": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "to": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "trans_depth": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "user_agent": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "x_originating_ip": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_socks": {
+      "paths": {
+        "bound_host": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "bound_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "bound_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "password": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "request_host": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "request_name": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "request_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "status": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "user": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "version": {
+          "storage": "column",
+          "type": "INT"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_ssh": {
+      "paths": {
+        "auth_attempts": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "auth_success": {
+          "storage": "column",
+          "type": "BOOLEAN"
+        },
+        "cipher_alg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "compression_alg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "direction": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "hassh": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "hasshServer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "hasshVersion": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "host_key": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "host_key_alg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "kex_alg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "mac_alg": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "version": {
+          "storage": "column",
+          "type": "INT"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_tunnel": {
+      "paths": {
+        "action": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "tunnel_type": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "uid": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "zeek_websocket": {
+      "paths": {
+        "client_extensions": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "client_key": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "client_protocols": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "host": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_orig_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "id_resp_h": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "id_resp_p": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "server_accept": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "server_extensions": {
+          "element": "STRING",
+          "storage": "column",
+          "type": "ARRAY"
+        },
+        "subprotocol": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        },
+        "uid": {
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "uri": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "user_agent": {
+          "storage": "column",
+          "type": "STRING"
+        }
+      },
+      "uuid": null,
+      "version": null
+    }
+  }
+}

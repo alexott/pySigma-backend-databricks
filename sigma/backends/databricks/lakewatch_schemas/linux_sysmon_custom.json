@@ -1,0 +1,472 @@
+{
+  "generated_at": "2026-12-01T08:45:36Z",
+  "generated_from": "lakewatch@15d22b6",
+  "parsers": {
+    "linux_sysmon_splunk_file": {
+      "paths": {
+        "ActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Channel": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Computer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventData": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "EventID": {
+          "allowed": [
+            "2",
+            "11",
+            "15",
+            "23",
+            "26",
+            "27",
+            "28",
+            "29"
+          ],
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventIDQualifiers": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "EventRecordID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "EventSourceName": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Keywords": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Level": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "Message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Opcode": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ProcessID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "Provider": {
+          "allowed": [
+            "Linux-Sysmon"
+          ],
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "ProviderGuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RelatedActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RenderingInfo": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "Task": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ThreadID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "UserID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Version": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "linux_sysmon_splunk_network": {
+      "paths": {
+        "ActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Channel": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Computer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventData": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "EventID": {
+          "allowed": [
+            "3"
+          ],
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventIDQualifiers": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "EventRecordID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "EventSourceName": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Keywords": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Level": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "Message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Opcode": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ProcessID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "Provider": {
+          "allowed": [
+            "Linux-Sysmon"
+          ],
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "ProviderGuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RelatedActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RenderingInfo": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "Task": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ThreadID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "UserID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Version": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "linux_sysmon_splunk_other": {
+      "paths": {
+        "ActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Channel": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Computer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventData": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "EventID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventIDQualifiers": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventRecordID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventSourceName": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Keywords": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Level": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Opcode": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "ProcessID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Provider": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "ProviderGuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RelatedActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RenderingInfo": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "Task": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "ThreadID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "UserID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Version": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "raw_event": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        }
+      },
+      "uuid": null,
+      "version": null
+    },
+    "linux_sysmon_splunk_process": {
+      "paths": {
+        "ActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Channel": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Computer": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventData": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "EventID": {
+          "allowed": [
+            "1",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "10",
+            "25"
+          ],
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "EventIDQualifiers": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "EventRecordID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "EventSourceName": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Keywords": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Level": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "Message": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Opcode": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ProcessID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "Provider": {
+          "allowed": [
+            "Linux-Sysmon"
+          ],
+          "required": true,
+          "storage": "column",
+          "type": "STRING"
+        },
+        "ProviderGuid": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RelatedActivityID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "RenderingInfo": {
+          "storage": "column",
+          "type": "VARIANT"
+        },
+        "Task": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "ThreadID": {
+          "storage": "column",
+          "type": "BIGINT"
+        },
+        "UserID": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "Version": {
+          "storage": "column",
+          "type": "INT"
+        },
+        "lw_id": {
+          "storage": "column",
+          "type": "STRING"
+        },
+        "lw_meta": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "lw_observables": {
+          "storage": "column",
+          "type": "STRUCT"
+        },
+        "time": {
+          "storage": "column",
+          "type": "TIMESTAMP"
+        }
+      },
+      "uuid": null,
+      "version": null
+    }
+  }
+}

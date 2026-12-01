@@ -1,0 +1,84 @@
+# Built-in Lakewatch profile for the zeek_http parser (Zeek http.log, JSON, one record per HTTP
+# request and its response).
+# Note: requires the custom Zeek parsers (lakewatch/parsers/zeek_*); not a Lakewatch built-in yet.
+# Field-name sources: the Zeek http.log reference (https://docs.zeek.org/en/master/logs/http.html),
+# the W3C Extended Log File Format for the c-/cs-/sc- names, and the SigmaHQ corpus for aliases.
+# No LGPL Sigma pipeline source was used.
+#
+# Zeek sees the traffic on the wire, so the same profile serves both the proxy category (the
+# client's view) and the webserver category (the server's view).
+#
+# Alias notes:
+# - c-uri, cs-uri and cs-uri-query map to uri, which holds the path and the query string, without
+#   the scheme and the host. A value that starts with a scheme (http://, https://) fails the rule:
+#   it can never match. Contains and endswith match on the whole uri.
+# - c-uri-stem and cs-uri-stem also map to uri, the only URI column. startswith is exact (the uri
+#   starts with the path). contains can also match in the query string, which makes the rule a
+#   little broader. Plain equality, endswith and re fail the rule, because a query string after the
+#   path makes them miss.
+# - c-uri-query, c-uri-extension, cs-cookie and cs-headers are unsupported: Zeek http.log has no
+#   separate query or extension column, and no cookie or arbitrary request headers. The converter
+#   drops them where that only narrows the rule.
+# - cs-host maps to host, the Host header value, which keeps a :port when the client sent one.
+# - sc-status maps to status_code (INT).
+# - src_ip and c-ip map to id_orig_h (the client), dst_ip and s-ip to id_resp_h (the server).
+# - The Zeek names (uri, host, user_agent, id.orig_h, ...) also work, for rules written for
+#   product: zeek, service: http.
+profile: zeek_http
+version: 1
+parser: zeek_http
+entity: id_orig_h
+transforms:
+  no_scheme:
+    reject:
+      pattern: '^https?://'
+      reason: zeek_http uri holds the path and query only, without the scheme and host
+fields:
+  uid: uid
+  id.orig_h: id_orig_h
+  id.orig_p: id_orig_p
+  id.resp_h: id_resp_h
+  id.resp_p: id_resp_p
+  trans_depth: trans_depth
+  method: method
+  host: host
+  uri: uri
+  referrer: referrer
+  version: version
+  user_agent: user_agent
+  origin: origin
+  request_body_len: request_body_len
+  response_body_len: response_body_len
+  status_code: status_code
+  status_msg: status_msg
+  info_code: info_code
+  info_msg: info_msg
+  username: username
+  c-uri: {field: uri, transform: no_scheme}
+  cs-uri: {field: uri, transform: no_scheme}
+  cs-uri-query: {field: uri, transform: no_scheme}
+  c-uri-stem: {field: uri, transform: no_scheme, modifiers: [startswith, contains, all]}
+  cs-uri-stem: {field: uri, transform: no_scheme, modifiers: [startswith, contains, all]}
+  c-useragent: user_agent
+  cs-user-agent: user_agent
+  cs-host: host
+  cs-method: method
+  cs-referrer: referrer
+  cs-referer: referrer
+  cs-version: version
+  cs-username: username
+  sc-status: status_code
+  cs-bytes: request_body_len
+  sc-bytes: response_body_len
+  src_ip: id_orig_h
+  c-ip: id_orig_h
+  src_port: id_orig_p
+  dst_ip: id_resp_h
+  s-ip: id_resp_h
+  dst_port: id_resp_p
+logsources:
+  - match: {category: proxy}
+    unsupported: [c-uri-query, c-uri-extension, cs-cookie, cs-headers]
+  - match: {category: webserver}
+    unsupported: [c-uri-query, c-uri-extension, cs-cookie, cs-headers]
+  - match: {product: zeek, service: http}

@@ -26,15 +26,19 @@ profiles. To write your own profile, see [Writing profiles](writing-profiles.md)
 | `aws_waf_web_acl` | `category: webserver` | `aws_waf_web_acl` |
 | `zscaler_zia_web_log` | `category: proxy` | `zscaler_zia_web_log` |
 | `ciscoumbrella_proxy` | `category: proxy` | `ciscoumbrella_proxy` |
+| `zeek_http` | `category: proxy` and `webserver`; `product: zeek`, `service: http` | `zeek_http` (requires the custom Zeek parsers) |
+| `zeek_dns` | `category: dns_query` and `dns`; `product: zeek`, `service: dns` | `zeek_dns` (requires the custom Zeek parsers) |
 | `crowdstrike_fdr_event` | `product: windows`, `linux` or `macos` with `category: process_creation`; `product: windows` with `category: network_connection`, `dns_query`, `file_event` or `registry_set` | `crowdstrike_fdr_event` |
 | `sentinelone_deep_visibility` | `product: windows`, `linux` or `macos` with `category: process_creation`, `file_event`, `file_change`, `file_rename`, `file_delete`, `image_load`, `registry_set`, `dns_query`, `dns`, `network_connection` or `firewall` | `sentinelone_deep_visibility` |
 | `carbonblack_endpoint_event` | `product: windows`, `linux` or `macos` with `category: process_creation`, `file_event` or `network_connection` | `carbonblack_endpoint_event` |
-| `windows_sysmon_process` | `product: windows` with `category: process_creation`, `process_termination`, `driver_load`, `image_load`, `create_remote_thread`, `raw_access_thread`, `process_access` or `process_tampering`; `service: sysmon` (EventIDs 1, 5-10, 25) | `windows_sysmon_process` (requires the custom Windows parsers) |
-| `windows_sysmon_network` | `product: windows` with `category: network_connection`; `service: sysmon` (EventID 3) | `windows_sysmon_network` (requires the custom Windows parsers) |
-| `windows_sysmon_dns` | `product: windows` with `category: dns_query`; `service: sysmon` (EventID 22) | `windows_sysmon_dns` (requires the custom Windows parsers) |
-| `windows_sysmon_file` | `product: windows` with `category: file_change`, `file_event`, `create_stream_hash`, `file_delete`, `file_block_executable`, `file_block_shredding` or `file_executable_detected`; `service: sysmon` | `windows_sysmon_file` (requires the custom Windows parsers) |
+| `windows_sysmon_process` | `product: windows` (or no product, see below) with `category: process_creation`, `process_termination`, `driver_load`, `image_load`, `create_remote_thread`, `raw_access_thread`, `process_access` or `process_tampering`; `service: sysmon` (EventIDs 1, 5-10, 25) | `windows_sysmon_process` (requires the custom Windows parsers) |
+| `windows_sysmon_network` | `product: windows` (or no product) with `category: network_connection`; `service: sysmon` (EventID 3) | `windows_sysmon_network` (requires the custom Windows parsers) |
+| `windows_sysmon_dns` | `product: windows` (or no product) with `category: dns_query`; `service: sysmon` (EventID 22) | `windows_sysmon_dns` (requires the custom Windows parsers) |
+| `windows_sysmon_file` | `product: windows` with `category: file_change`, `file_event` (also with no product), `create_stream_hash`, `file_delete`, `file_block_executable`, `file_block_shredding` or `file_executable_detected`; `service: sysmon` | `windows_sysmon_file` (requires the custom Windows parsers) |
 | `windows_sysmon_registry` | `product: windows` with `category: registry_add`, `registry_delete`, `registry_set`, `registry_rename` or `registry_event`; `service: sysmon` (EventIDs 12-14) | `windows_sysmon_registry` (requires the custom Windows parsers) |
 | `windows_sysmon_other` | `product: windows` with `category: sysmon_status`, `pipe_created`, `wmi_event`, `clipboard_capture` or `sysmon_error`; `service: sysmon` for any EventID not served by the other five | `windows_sysmon_other` (requires the custom Windows parsers) |
+| `linux_sysmon_splunk_process` | `product: linux` (or no product) with `category: process_creation`; `product: linux` with `category: process_termination`; `product: linux`, `service: sysmon` (EventIDs 1, 5) | `linux_sysmon_splunk_process` (requires the custom Linux Sysmon parsers) |
+| `linux_sysmon_splunk_file` | `product: linux` (or no product) with `category: file_event`; `product: linux` with `category: file_delete`; `product: linux`, `service: sysmon` (EventIDs 11, 23) | `linux_sysmon_splunk_file` (requires the custom Linux Sysmon parsers) |
 | `windows_security_process` | `product: windows` with `category: process_creation` (EventID 4688); `service: security` (EventIDs 4688, 4689, 4690, 4696) | `windows_security_process` (requires the custom Windows parsers) |
 | `windows_security_authentication` | `product: windows`, `service: security` (EventIDs 4624, 4625, 4627, 4634, 4647, 4648, 4768-4772, 4776-4779, 4800, 4801) | `windows_security_authentication` (requires the custom Windows parsers) |
 | `windows_security_account_change` | `product: windows`, `service: security` (EventIDs 4720, 4722-4726, 4738, 4740-4742, 4767, 4780, 4781, 4794, 4798) | `windows_security_account_change` (requires the custom Windows parsers) |
@@ -92,6 +96,13 @@ same events in `gcp_audit_log` sit in an array inside a VARIANT. The SigmaHQ `cl
 convertible; the one that fails (`gcp_breakglass_container_workload_deployed`) uses keyword searches, and its `logName` values
 never equal a full `projects/<p>/logs/...` name.
 
+**Rules without a product.** A Sigma rule with a category and no product (for example a
+cross-platform `category: process_creation` rule) is generic: it applies to every platform. The
+Sysmon blocks marked "or no product" above set `any_product: true` (see
+[Writing profiles](writing-profiles.md#profile-format)), so such a rule converts for Windows and
+Linux Sysmon. The other endpoint profiles (4688, CrowdStrike, SentinelOne, Carbon Black) still need
+a product.
+
 ## Web servers and proxies
 
 The web profiles cover the `category: webserver` rules (Cloudflare, GCP load balancer, Akamai and AWS WAF)
@@ -133,6 +144,15 @@ haven't been checked against live data.
 - **Akamai caveats.** `httpMessage.query` is logged URL-encoded, so values with raw special characters may not
   match, and many SigmaHQ rules list both forms. Akamai logs only requests that triggered a security rule, so rules
   see a subset of the traffic. `httpMessage.status` is a STRING column.
+- **Zeek HTTP.** `zeek_http` serves both `proxy` and `webserver`, because Zeek sees the request on the wire.
+  `c-uri`, `cs-uri` and `cs-uri-query` map to `uri` (path and query, no scheme or host), so every modifier keeps its
+  meaning, and a value that starts with `http://` or `https://` fails the rule (it can never match).
+  `c-uri-stem`/`cs-uri-stem` also map to `uri`: `startswith` is exact, `contains` can also match in the query string,
+  and plain equality, `endswith` and `re` fail the rule. `c-uri-query`, `c-uri-extension`, `cs-cookie` and
+  `cs-headers` are unsupported (Zeek http.log has no such columns) and are pruned where that only narrows the rule.
+  `cs-host` maps to the Host header, which keeps a `:port` when the client sent one.
+- **Zeek DNS.** `zeek_dns` maps `QueryName` (`dns_query`) and `query`/`record_type` (`dns`). Zeek has no process,
+  so `Image`, `ProcessId`, `ProcessGuid` and `User` are unsupported, and so are `QueryStatus` and `QueryResults`.
 - **Umbrella `cs-host`.** `cs-host` maps to `serverName`, the destination server. `hostName` is mapped only under
   its own name.
 

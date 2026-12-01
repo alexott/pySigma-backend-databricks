@@ -37,6 +37,7 @@ logsources:
   - match:
       product: windows
       category: process_creation
+    any_product: true
     conditions:
       EventID: '1'
     event_data: [RuleName, UtcTime, ProcessGuid, ProcessId, Image, FileVersion, Description, Product, Company, OriginalFileName, CommandLine, CurrentDirectory, User, LogonGuid, LogonId, TerminalSessionId, IntegrityLevel, Hashes, ParentProcessGuid, ParentProcessId, ParentImage, ParentCommandLine, ParentUser]

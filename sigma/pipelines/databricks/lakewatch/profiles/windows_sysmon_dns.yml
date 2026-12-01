@@ -37,6 +37,7 @@ logsources:
   - match:
       product: windows
       category: dns_query
+    any_product: true
     conditions:
       EventID: '22'
     event_data: [RuleName, UtcTime, ProcessGuid, ProcessId, QueryName, QueryStatus, QueryResults, Image, User]
