@@ -10,6 +10,7 @@ from sigma.backends.databricks.lakewatch_correlation import (
     SIGMA_RULE_MARKER,
     CorrelationSpec,
     build_sql,
+    chain_context,
     condition_warning,
     context_key,
     correlation_context,
@@ -214,7 +215,7 @@ def test_spec_temporal_default_condition():
     assert (spec.kind, spec.op, spec.threshold, spec.refs) == ("temporal", ">=", 2, ("base", "other"))
 
 
-def test_spec_rejects_unsupported_type_and_chains():
+def test_spec_rejects_unsupported_type():
     rules = _load(BASE, OTHER, _corr("T", rtype="temporal_ordered", ref="base, other", cond=None, field=None))
     with pytest.raises(
         ValueError,
@@ -222,9 +223,40 @@ def test_spec_rejects_unsupported_type_and_chains():
         r"\(supported: event_count, value_count, temporal, value_sum, value_avg\)",
     ):
         spec_from_rule(rules[2])
-    rules = _load(BASE, _corr("C"), _corr("Chain", ref="c"))
-    with pytest.raises(ValueError, match="reference other correlation rules are not supported yet"):
-        spec_from_rule(rules[2])
+
+
+def _chain(child_group_by="[userIdentity.arn]", parent_group_by="[userIdentity.arn]"):
+    return _load(BASE, OTHER, _corr("C", rtype="event_count", group_by=child_group_by, cond="gt: 3", field=None),
+                 _corr("P", rtype="temporal", group_by=parent_group_by, ref="c, other", cond=None, field=None))
+
+
+def test_spec_chain_depth_and_lookback():
+    _, _, child, parent = _chain()
+    assert spec_from_rule(child).depth == 1
+    spec = spec_from_rule(parent)
+    assert spec.depth == 2 and spec.refs == ("c", "other")
+    assert correlation_lookback(spec, "1h", None) == format_duration(600 + 7200)
+    assert correlation_lookback(spec, "1h", "1d") == "1d"
+    assert correlation_lookback(spec_from_rule(child), "1h", None) == format_duration(600 + 3600)
+
+
+def test_spec_chain_cycle():
+    rules = _load(_corr("A", rtype="event_count", ref="b", cond="gt: 3", field=None),
+                  _corr("B", rtype="event_count", ref="a", cond="gt: 3", field=None))
+    with pytest.raises(ValueError, match="correlation reference cycle"):
+        spec_from_rule(rules[0])
+
+
+def test_chain_context():
+    _, _, child, parent = _chain()
+    assert chain_context(child, spec_from_rule(child)) == {"userIdentity_arn": "{userIdentity_arn}"}
+
+
+def test_chain_context_missing_key():
+    _, _, child, parent = _chain(child_group_by="[User]", parent_group_by="[ComputerName]")
+    with pytest.raises(ValueError, match=r"correlation P: key ComputerName is not an output column of "
+                                         r"correlation C \(columns: "):
+        chain_context(child, spec_from_rule(child))
 
 
 def test_keys_plain_and_value():

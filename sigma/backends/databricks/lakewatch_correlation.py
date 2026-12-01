@@ -155,8 +155,8 @@ def build_sql(spec: CorrelationSpec, signals_table: str, rule_names: str = RULE_
 
 
 def correlation_lookback(spec: CorrelationSpec, schedule: str, extend_lookback: Optional[str]) -> str:
-    """Return the lookback covering the timespan plus one schedule interval, or the extension."""
-    seconds = max(spec.seconds + duration_seconds(schedule), duration_seconds(extend_lookback or "0s"))
+    """Return the lookback covering the timespan plus one schedule interval per chain level, or the extension."""
+    seconds = max(spec.seconds + duration_seconds(schedule) * spec.depth, duration_seconds(extend_lookback or "0s"))
     return format_duration(seconds)
 
 
@@ -221,6 +221,35 @@ def render_extended(node, labels: Mapping[str, str]) -> Tuple[str, bool]:
     return f"({joiner.join(p for p, _ in parts)})", any(n for _, n in parts)
 
 
+def chain_depth(rule: SigmaCorrelationRule, _path: Tuple[int, ...] = ()) -> int:
+    """Chain depth of a correlation: 1 plus the deepest referenced correlation (1 over base rules only).
+
+    Raises ValueError("correlation reference cycle") when the references loop back.
+    """
+    if id(rule) in _path:
+        raise ValueError(f"correlation reference cycle through {rule.title}")
+    children = [ref.rule for ref in rule.referenced_rules if isinstance(ref.rule, SigmaCorrelationRule)]
+    return 1 + max((chain_depth(child, (*_path, id(rule))) for child in children), default=0)
+
+
+def chain_context(child: SigmaCorrelationRule, child_spec: CorrelationSpec) -> Dict[str, str]:
+    """Context entries a correlation needs so that the correlations over it can read its signals.
+
+    Each key the parents use must be an output column of ``child``; raises ValueError otherwise.
+    """
+    columns = {name.lower() for name in correlation_context(child_spec)}
+    titles = ", ".join(sorted({str(c.title) for c in getattr(child, "_backreferences", [])}))
+    entries: Dict[str, str] = {}
+    for key, field in correlation_keys(child).items():
+        column = context_key(field)
+        if column.lower() not in columns:
+            raise ValueError(
+                f"correlation {titles}: key {field} is not an output column of correlation {child.title} "
+                f"(columns: {', '.join(sorted(columns))})")
+        entries[key] = f"{{{column}}}"
+    return entries
+
+
 def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
     """Reduce a pySigma correlation rule to a spec, raising ValueError for unsupported ones."""
     if rule.type not in (SigmaCorrelationType.EVENT_COUNT, SigmaCorrelationType.VALUE_COUNT,
@@ -231,8 +260,6 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
             "(supported: event_count, value_count, temporal, value_sum, value_avg)"
         )
     references = rule.referenced_rules
-    if any(isinstance(ref.rule, SigmaCorrelationRule) for ref in references):
-        raise ValueError("correlation rules that reference other correlation rules are not supported yet")
     condition = rule.condition
     extended = negated = None
     if isinstance(condition, SigmaExtendedCorrelationCondition):
@@ -270,6 +297,7 @@ def spec_from_rule(rule: SigmaCorrelationRule) -> CorrelationSpec:
         extended=extended,
         negated=bool(negated),
         refs=tuple(rule_label(ref.rule) for ref in references),
+        depth=chain_depth(rule),
     )
 
 

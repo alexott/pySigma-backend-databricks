@@ -674,3 +674,214 @@ def test_two_correlation_types_share_base_rule():
     base_doc = _base(backend(), BASE + corr_sum + corr_cnt)
     context = base_doc["output"]["context"]
     assert {"sourceIPAddress", "userIdentity_arn", "userIdentity_type"} <= set(context)
+
+
+# --- Chains: a correlation that references other correlations ----------------------------------
+
+FAILED_LOGIN = """
+title: Failed Login
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000001
+name: failed_login
+status: test
+logsource:
+    product: aws
+    service: cloudtrail
+detection:
+    sel:
+        errorCode: AccessDenied
+    condition: sel
+"""
+SUCCESSFUL_LOGIN = """
+---
+title: Successful Login
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000002
+name: successful_login
+status: test
+logsource:
+    product: aws
+    service: cloudtrail
+detection:
+    sel:
+        eventName: ConsoleLogin
+    condition: sel
+"""
+MANY_FAILED_LOGINS = """
+---
+title: Many Failed Logins
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000003
+name: many_failed_logins
+status: test
+correlation:
+    type: event_count
+    rules:
+        - failed_login
+    group-by:
+        - userIdentity.arn
+    timespan: 10m
+    condition:
+        gte: 5
+"""
+# Parent over the child and a base rule (Task 6 switches the type to temporal_ordered).
+BRUTE_FORCE = """
+---
+title: Brute Force
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000004
+name: brute_force
+status: test
+correlation:
+    type: temporal
+    rules:
+        - many_failed_logins
+        - successful_login
+    group-by:
+        - userIdentity.arn
+    timespan: 1h
+"""
+CHAIN = FAILED_LOGIN + SUCCESSFUL_LOGIN + MANY_FAILED_LOGINS + BRUTE_FORCE
+
+
+def _by_name(docs: List[dict], prefix: str) -> dict:
+    return next(d for d in docs if d["rule_name"].startswith(prefix))
+
+
+def test_chain_child_suppressed():
+    b = backend()
+    docs = _docs(b, CHAIN)
+    child = _by_name(docs, "many_failed_logins")
+    assert child["suppress_until_time"] == "9999-12-31T23:59:59Z"
+    assert child["deduplication"] == "DEDUPLICATION_ENABLED"
+    assert child["output"]["context"]["userIdentity_arn"] == "{userIdentity_arn}"
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
+    assert record["results"][0]["note"] == "signals only: suppressed, feeds a correlation rule (generate: false)"
+    parent = _by_name(docs, "brute_force")
+    assert "suppress_until_time" not in parent
+
+
+def test_chain_child_generate_true_alerts():
+    text = CHAIN.replace("    type: temporal\n", "    type: temporal\n    generate: true\n")
+    b = backend()
+    child = _by_name(_docs(b, text), "many_failed_logins")
+    assert "suppress_until_time" not in child
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
+    assert "note" not in record["results"][0]
+
+
+def test_chain_parent_reads_child_signals():
+    docs = _docs(backend(), CHAIN)
+    sql = _by_name(docs, "brute_force")["batch"]["sql"]["query"]
+    assert "'c.s.many_failed_logins'" in sql
+    assert "WHEN 'c.s.many_failed_logins' THEN 'many_failed_logins'" in sql
+    assert "WHEN 'c.s.successful_login__aws_cloudtrail' THEN 'successful_login'" in sql
+    assert "__SIGMA_CORRELATION" not in sql
+
+
+def test_chain_context_clash_with_override_fails():
+    text = MANY_FAILED_LOGINS.replace("status: test", "status: test\nlakewatch:\n    context: {userIdentity_arn: x}")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + text + BRUTE_FORCE), "lakewatch")
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
+    assert record["status"] == "failed" and "clashes with" in record["reason"]
+
+
+def test_chain_key_not_output_column_fails():
+    text = BRUTE_FORCE.replace("userIdentity.arn", "eventName")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + MANY_FAILED_LOGINS + text), "lakewatch")
+    # The child reports it: the parents' keys are columns it must provide.
+    record = next(r for r in b.last_report["rules"] if r["title"] == "Many Failed Logins")
+    assert record["status"] == "failed"
+    assert ("correlation Brute Force: key eventName is not an output column of correlation Many Failed Logins"
+            in record["reason"])
+
+
+REPEATED = """
+---
+title: Repeated Bursts
+id: 5f1b9c8e-3333-4a2b-8c3d-000000000005
+name: repeated_bursts
+status: test
+correlation:
+    type: event_count
+    rules:
+        - many_failed_logins
+    group-by:
+        - userIdentity.arn
+    timespan: 1h
+    condition:
+        gte: 2
+"""
+TOP = BRUTE_FORCE.replace("- many_failed_logins", "- repeated_bursts")
+
+
+def test_chain_order_and_depth3():
+    # Parents before children in the file: names are filled children first.
+    text = TOP + REPEATED + MANY_FAILED_LOGINS + SUCCESSFUL_LOGIN + "---" + FAILED_LOGIN
+    b = backend(collect_errors=True)
+    out = b.convert(SigmaCollection.from_yaml(text), "lakewatch")
+    assert not b.errors
+    docs = {d["rule_name"]: d for d in yaml.safe_load_all(out) if d}
+    top = docs["brute_force"]["batch"]["sql"]["query"]
+    mid = docs["repeated_bursts"]["batch"]["sql"]["query"]
+    low = docs["many_failed_logins"]["batch"]["sql"]["query"]
+    assert "WHEN 'c.s.repeated_bursts' THEN 'repeated_bursts'" in top
+    assert "rule_name IN ('c.s.many_failed_logins')" in mid
+    assert "rule_name IN ('c.s.failed_login__aws_cloudtrail')" in low
+    assert not any("__SIGMA_CORRELATION" in d["batch"]["sql"]["query"] for d in docs.values())
+    # timespan + schedule (24h) per chain level
+    assert docs["brute_force"]["timerange"]["extend_lookback"] == "73h"
+    assert docs["repeated_bursts"]["timerange"]["extend_lookback"] == "49h"
+    assert docs["many_failed_logins"]["timerange"]["extend_lookback"] == "1450m"
+
+
+def test_chain_failed_child():
+    text = MANY_FAILED_LOGINS.replace("status: test", "status: test\nlakewatch:\n    summary: 'x {nope}'")
+    b = backend(collect_errors=True)
+    out = b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + SUCCESSFUL_LOGIN + text + BRUTE_FORCE), "lakewatch")
+    names = [d["rule_name"] for d in yaml.safe_load_all(out) if d]
+    assert "many_failed_logins" not in names
+    reasons = {r["title"]: r.get("reason", "") for r in b.last_report["rules"]}
+    assert "nope" in reasons["Many Failed Logins"]
+    assert len(b.errors) >= 1
+    parent = next(r for r in b.last_report["rules"] if r["title"] == "Brute Force")
+    assert parent["results"][0]["note"] == "base rules missing for: Many Failed Logins (correlation)"
+
+
+def test_chain_failed_child_only_ref_fails_parent():
+    text = MANY_FAILED_LOGINS.replace("status: test", "status: test\nlakewatch:\n    summary: 'x {nope}'")
+    top = TOP.replace("- repeated_bursts", "- repeated_bursts").replace("        - successful_login\n",
+                                                                       "        - many_failed_logins\n")
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(FAILED_LOGIN + text + REPEATED + top), "lakewatch")
+    reasons = {r["title"]: r.get("reason", "") for r in b.last_report["rules"]}
+    assert "no converted base rules" in reasons["Repeated Bursts"]
+    assert len(b.errors) >= 2
+
+
+def test_chain_cycle_fails():
+    cycle = """
+title: A
+name: a
+status: test
+correlation:
+    type: event_count
+    rules: [b]
+    group-by: [userIdentity.arn]
+    timespan: 10m
+    condition:
+        gte: 2
+---
+title: B
+name: b
+status: test
+correlation:
+    type: event_count
+    rules: [a]
+    group-by: [userIdentity.arn]
+    timespan: 10m
+    condition:
+        gte: 2
+"""
+    b = backend(collect_errors=True)
+    b.convert(SigmaCollection.from_yaml(cycle), "lakewatch")
+    assert len(b.errors) == 2
+    assert all("correlation reference cycle" in str(e) for _, e in b.errors)
