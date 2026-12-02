@@ -5,87 +5,97 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
 ### Added
 
-- **Correlation rules in the `lakewatch` format.** `event_count` and `value_count` correlations
-  convert to a Lakewatch rule over `` `<catalog>`.`__lakewatch`.`signals` `` with a sliding window
-  (`RANGE BETWEEN INTERVAL <seconds> SECONDS PRECEDING AND CURRENT ROW`) per group: a burst is
-  found wherever it starts. All Sigma conditions (`gt`, `gte`, `lt`, `lte`, `eq`, `neq`) and
-  timespans in seconds are supported; a `value_count` with a list `field` counts distinct value
-  combinations. `lt`, `lte`, `neq` and `eq` convert with a `UserWarning`, as a sliding window can
-  match far more than intended with them. This is for `target=workspace` in parsed mode (`-O parsers=...`).
-  `content_pack` and OCSF mode are rejected with a reason, and so is a `group-by` or value key named like a column the correlation SQL adds (`rule`, `time`,
-  `event_count`, ...). See the README section "Correlation rules (Lakewatch)".
+- **Correlation rules in the `lakewatch` format.** `event_count` and `value_count`
+  correlations convert to a Lakewatch rule over `` `<catalog>`.`__lakewatch`.`signals` ``
+  with a sliding window (`RANGE BETWEEN INTERVAL <seconds> SECONDS PRECEDING AND CURRENT
+  ROW`) per group: a burst is found wherever it starts. All Sigma conditions (`gt`, `gte`,
+  `lt`, `lte`, `eq`, `neq`) and timespans in seconds are supported; a `value_count` with a
+  list `field` counts distinct value combinations. `lt`, `lte`, `neq` and `eq` convert
+  with a `UserWarning`, as a sliding window can match far more than intended with
+  them. This is for `target=workspace` in parsed mode (`-O parsers=...`).  `content_pack`
+  and OCSF mode are rejected with a reason, and so is a `group-by` or value key named like
+  a column the correlation SQL adds (`rule`, `time`, `event_count`, ...). See the README
+  section "Correlation rules (Lakewatch)".
 - **More correlation types in the `lakewatch` format:** `temporal`, `temporal_ordered`,
-  `value_sum`, `value_avg`, `value_percentile` and `value_median`. The numeric types read values
-  with `try_cast(... AS DOUBLE)` and drop signals with a missing or non-numeric value;
-  `value_median` is rendered as `percentile(<field>, 0.5)`. `temporal_ordered` supports only
-  `gte <number of rules>` and costs one window pass per step after the first.
+  `value_sum`, `value_avg`, `value_percentile` and `value_median`. The numeric types read
+  values with `try_cast(... AS DOUBLE)` and drop signals with a missing or non-numeric
+  value; `value_median` is rendered as `percentile(<field>, 0.5)`. `temporal_ordered`
+  supports only `gte <number of rules>` and costs one window pass per step after the
+  first.
 - **Extended `temporal` conditions** (`a and b`, `a or (b and c)`, `not`).
 - **Correlation chains:** a correlation can reference another correlation. When the parent
-  has `generate: false` (the default), a referenced child correlation is emitted suppressed. The
-  parent's keys must be child output columns, a chained `event_count` counts child signals, and the lookback grows by the schedule per chain level.
-  Reference cycles fail with `correlation reference cycle`.
-- A parent can't use a child's output column (`event_count`) directly as `field` or `group-by`:
-  the error suggests an alias.
-- A base rule of a correlation writes the context keys the correlation needs (`group-by`, value and
-  alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over its run window, and
-  suppressed (`suppress_until_time`) when the correlation has `generate: false`.
+  has `generate: false` (the default), a referenced child correlation is emitted
+  suppressed. The parent's keys must be child output columns, a chained `event_count`
+  counts child signals, and the lookback grows by the schedule per chain level.  Reference
+  cycles fail with `correlation reference cycle`.
+- A parent can't use a child's output column (`event_count`) directly as `field` or
+  `group-by`: the error suggests an alias.
+- A base rule of a correlation writes the context keys the correlation needs (`group-by`,
+  value and alias fields, as `sigma_corr_<key>` select columns). It is deduplicated over
+  its run window, and suppressed (`suppress_until_time`) when the correlation has
+  `generate: false`.
 - Discovery notes a correlation rule as `correlation rule: converted with the lakewatch format for workspace targets`.
 - **Zeek and Linux Sysmon profiles** for the custom parsers of the Lakewatch parser pack:
-  `zeek_http` (`category: proxy` and `webserver`, `product: zeek` `service: http`), `zeek_dns`
-  (`category: dns_query` and `dns`, `product: zeek` `service: dns`),
-  `linux_sysmon_splunk_process` and `linux_sysmon_splunk_file` (`product: linux`). Their schemas
-  are bundled as `lakewatch_schemas/zeek_custom.json` and `linux_sysmon_custom.json`.
-- **`any_product: true`** on a profile block also matches a Sigma rule with no product (a generic
-  rule). It is set on the Windows Sysmon `process_creation`, `file_event`, `dns_query` and
-  `network_connection` blocks and on the Linux Sysmon `process_creation` and `file_event` blocks,
-  so cross-platform rules convert for both.
+  `zeek_http` (`category: proxy` and `webserver`, `product: zeek` `service: http`),
+  `zeek_dns` (`category: dns_query` and `dns`, `product: zeek` `service: dns`),
+  `linux_sysmon_splunk_process` and `linux_sysmon_splunk_file` (`product: linux`). Their
+  schemas are bundled as `lakewatch_schemas/zeek_custom.json` and
+  `linux_sysmon_custom.json`.
+- **`any_product: true`** on a profile block also matches a Sigma rule with no product (a
+  generic rule). It is set on the Windows Sysmon `process_creation`, `file_event`,
+  `dns_query` and `network_connection` blocks and on the Linux Sysmon `process_creation`
+  and `file_event` blocks, so cross-platform rules convert for both.
 - `okta_system_log` maps `client.userAgent.rawUserAgent`, `client.userAgent.browser`,
   `client.userAgent.os`, `client.device`, `client.zone` and the country and city of
   `client.geographicalContext`.
-- **`-O prune_unsupported=true|false`** (default `true`; `DatabricksBackend(prune_unsupported=...)`
-  in Python). Fields that a profile lists as `unsupported` are dropped where that only narrows the
-  rule (an OR alternative, an AND branch inside an OR). The rule still fails if the field is under
-  a negation, or if nothing is left. This applies to Lakewatch parsed-table mode.
+- **`-O prune_unsupported=true|false`** (default `true`;
+  `DatabricksBackend(prune_unsupported=...)`  in Python). Fields that a profile lists as
+  `unsupported` are dropped where that only narrows the rule (an OR alternative, an AND
+  branch inside an OR). The rule still fails if the field is under a negation, or if
+  nothing is left. This applies to Lakewatch parsed-table mode.
 - A pruned rule is visible: it issues a `LakewatchPrunedWarning`, its result in
-  `conversion_report.yaml` has a `pruned` list (every result has the key, `[]` when nothing was
-  dropped), and the rule document gets a `sigma_pruned_fields` annotation, in workspace and
-  content-pack output.
-- `conversion_report.yaml` has a `summary.pruned` count of the rules narrowed by pruning. When
-  it isn't zero, the run ends with a line `<n> rule(s) narrowed by dropped unsupported fields
-  (see "pruned" in conversion_report.yaml)`: appended to the `# Wrote ...` line with `output_dir`,
-  a closing `LakewatchPrunedWarning` otherwise.
+  `conversion_report.yaml` has a `pruned` list (every result has the key, `[]` when
+  nothing was dropped), and the rule document gets a `sigma_pruned_fields` annotation, in
+  workspace and content-pack output.
+- `conversion_report.yaml` has a `summary.pruned` count of the rules narrowed by
+  pruning. When it isn't zero, the run ends with a line `<n> rule(s) narrowed by dropped
+  unsupported fields (see "pruned" in conversion_report.yaml)`: appended to the `# Wrote
+  ...` line with `output_dir`, a closing `LakewatchPrunedWarning` otherwise.
 - The failure message says why a rule with an unsupported field fails: `(it is under a negation, so it can't be dropped)` or
   `(nothing is left once it's dropped)`.
 
 ### Changed
 
-- Rules that a correlation references are emitted as signal-only rules (suppressed, with a `note`
-  starting with `signals only` in the report) instead of being skipped. In `content_pack` and OCSF
-  mode, a `generate: false` base rule is still skipped.
-- Rules that used to fail on an unsupported field, mostly `OriginalFileName`, now convert in a
-  narrower form by default. They miss what only the dropped field would catch (renamed binaries,
-  for `OriginalFileName`). Parser discovery counts such rules as convertible. Pass
-  `-O prune_unsupported=false` for the old behavior. On SigmaHQ `rules/`, the number of rules each
-  profile converts went from 932 to 1432 on `carbonblack_endpoint_event`, 1201 to 1764 on
-  `sentinelone_deep_visibility`, 486 to 1078 on `windows_security_process` (4688) and 1306 to 1394
-  on `crowdstrike_fdr_event`. The rule-level total is unchanged at 2850 of 3164, because those rules
-  already converted on Sysmon.
+- Rules that a correlation references are emitted as signal-only rules (suppressed, with a
+  `note` starting with `signals only` in the report) instead of being skipped. In
+  `content_pack` and OCSF mode, a `generate: false` base rule is still skipped.
+- Rules that used to fail on an unsupported field, mostly `OriginalFileName`, now convert
+  in a narrower form by default. They miss what only the dropped field would catch
+  (renamed binaries, for `OriginalFileName`). Parser discovery counts such rules as
+  convertible. Pass `-O prune_unsupported=false` for the old behavior. On SigmaHQ
+  `rules/`, the number of rules each profile converts went from 932 to 1432 on
+  `carbonblack_endpoint_event`, 1201 to 1764 on `sentinelone_deep_visibility`, 486 to 1078
+  on `windows_security_process` (4688) and 1306 to 1394 on `crowdstrike_fdr_event`. The
+  rule-level total is unchanged at 2850 of 3164, because those rules already converted on
+  Sysmon.
 
 ### Fixed
 
 - `window` and the other output and helper columns (`sigma_rule`, `start`, `prev_start`,
-  `is_new`, `rule_count`, `value_sum`, `value_avg`, `value_percentile`, `value_median`, ...) are
-  reserved: a `group-by` or value key named like them fails.
+  `is_new`, `rule_count`, `value_sum`, `value_avg`, `value_percentile`, `value_median`,
+  ...) are reserved: a `group-by` or value key named like them fails.
 - Signal-only rules (suppressed base rules and child correlations) whose correlations all failed
   are no longer emitted; the report lists them as skipped with `its correlation rules failed`.
 - `target=content_pack` discovery reports signal-only base rules as skipped, not `not_convertible`.
 - The `base rules missing for` note lists base rules that have no matching profile.
 - The sliding-window `UserWarning` points at the caller instead of backend internals.
-- Parser discovery checks the Lakewatch query size limit (65536 bytes). A rule whose query is too
-  large is now listed as `not_convertible` with the same reason the conversion gives, instead of
-  as convertible.
+- Parser discovery checks the Lakewatch query size limit (65536 bytes). A rule whose query
+  is too large is now listed as `not_convertible` with the same reason the conversion
+  gives, instead of as convertible.
 
 ## [0.2.0] - 2026-11-27
 
