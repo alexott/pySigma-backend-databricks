@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- **pySigma 2.x.** The backend now requires `pysigma>=2.4.0,<3.0.0` (was `<2.0.0`), and
+  works with `sigma-cli` 4.1+. Rules are converted with pySigma 2.x defaults: a
+  correlation's base rules are now emitted before the correlation, whatever their order in
+  the input, and malformed rules (for example a `1 of` pattern that matches no selection)
+  now fail instead of being dropped silently.
+- **Python 3.11 is now the minimum supported version** (was 3.10), as pySigma 2.x
+  requires Python 3.11+.
+
 ## [0.2.1] - 2026-12-02
 
 ### Added

@@ -480,13 +480,13 @@ UNRELATED = BASE.replace("Access Denied", "Unrelated Rule").replace("name: base"
 
 @pytest.mark.parametrize("collect", [False, True])
 def test_correlation_before_its_base_rule(collect):
-    # pySigma's partial-order sort leaves [correlation, unrelated, base] as it is.
+    # pySigma 2.x sorts rules topologically: the base rule moves ahead of its correlation.
     text = CORR.lstrip("\n-") + "---" + UNRELATED + "---" + BASE
     b = backend(collect_errors=collect)
     docs = _docs(b, text)
-    assert [d["rule_name"] for d in docs] == ["denied_sweep", "unrelated_rule__aws_cloudtrail",
-                                              "access_denied__aws_cloudtrail"]
-    assert "rule_name IN ('c.s.access_denied__aws_cloudtrail')" in docs[0]["batch"]["sql"]["query"]
+    assert [d["rule_name"] for d in docs] == ["access_denied__aws_cloudtrail", "denied_sweep",
+                                              "unrelated_rule__aws_cloudtrail"]
+    assert "rule_name IN ('c.s.access_denied__aws_cloudtrail')" in docs[1]["batch"]["sql"]["query"]
     record = next(r for r in b.last_report["rules"] if r["title"] == "Denied Sweep")
     assert record["status"] == "converted"
 
