@@ -467,7 +467,7 @@ wheels = [
 
 [[package]]
 name = "databricks-sdk"
-version = "0.173.0"
+version = "0.175.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -476,9 +476,9 @@ dependencies = [
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/95/5d/abd3d4278fbd9be3b9c63e60fa6630be5278ff1cf33c13da517b11244de6/databricks_sdk-0.173.0.tar.gz", hash = "sha256:4a0c29ea050c429e0f013868df7ed87da5e2433d58c81d84639c4b7f160a06a6", size = 1402671, upload-time = "2026-12-07T11:23:27.505Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c6/66/f4808eb66fb4757ccd716665ac70a4e42d013fe800df50cf59f82be5728b/databricks_sdk-0.175.0.tar.gz", hash = "sha256:b1e570bd9a43676f09aec3a12797a07b759bf4ee570359751b1291b225312b99", size = 1406899, upload-time = "2026-12-10T04:31:01.15Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7a/31/6703e6dd09ae75752ec0a7b55620050b0bbf05317520c8649986a4ffa97d/databricks_sdk-0.173.0-py3-none-any.whl", hash = "sha256:22f44a7c1e8f7e4a36836140540a38732be8372c3e227302ddd16941428b9e13", size = 1343230, upload-time = "2026-12-07T11:23:26.029Z" },
+    { url = "https://files.pythonhosted.org/packages/74/00/740286c696f9280a51453a0363ea262b4aeff776fd64d0295ff01d104e57/databricks_sdk-0.175.0-py3-none-any.whl", hash = "sha256:3c2ca26cf32091c56a52c2ec23582bf198d2af916cb24ac2d7bfb112d7ebf2f0", size = 1347825, upload-time = "2026-12-10T04:30:59.664Z" },
 ]
 
 [[package]]
