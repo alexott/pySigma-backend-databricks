@@ -142,3 +142,12 @@ def inline_placeholders(template: str, exprs: Mapping[str, str]) -> str:
         return "{" + lowered[name] + "}" if name in lowered else match.group(0)
 
     return _PLACEHOLDER.sub(replace, template)
+
+
+class StreamingMismatchError(Exception):
+    """The current rule doesn't fit a streaming rule; ``auto`` converts it again as a batch rule."""
+
+    def __init__(self, reason: str) -> None:
+        """Keep ``reason`` apart from the message (pySigma appends rule context to ``args[0]``)."""
+        super().__init__(reason)
+        self.reason = reason

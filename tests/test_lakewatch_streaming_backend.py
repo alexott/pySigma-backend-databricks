@@ -111,3 +111,135 @@ def test_streaming_field_equals_field():
 def test_batch_unchanged():
     pred = _predicate(_docs(_backend(warehouse_id="w"), _rule(SIMPLE))[0])
     assert f"contains(lower({CMD}), 'c:\\\\win_x%')" in pred
+
+
+ENTITY = "coalesce(nullif(ComputerName, ''), aid)"
+
+
+def _convert_recording(backend, *rules):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = backend.convert(SigmaCollection.from_yaml("\n---\n".join(rules)), "lakewatch")
+    docs = [yaml.safe_load(d) for d in out.split("\n---\n") if d.strip()]
+    return docs, [str(w.message) for w in caught]
+
+
+def test_streaming_workspace_document():
+    doc = _docs(_backend(rule_type="streaming"), _rule(SIMPLE))[0]
+    assert list(doc)[:3] == ["catalog_name", "schema_name", "rule_name"]
+    keys = list(doc)
+    assert keys.index("schedule") < keys.index("streaming") < keys.index("output")
+    assert doc["schedule"] == {"enabled": False}
+    assert doc["streaming"] == {
+        "source": {"table": "c.s.cs_events"},
+        "predicate": {"expression": doc["streaming"]["predicate"]["expression"]},
+    }
+    assert "IN_TIMERANGE" not in doc["streaming"]["predicate"]["expression"]
+    for key in ("batch", "timerange", "deduplication", "deduplication_time_window", "suppress_until_time"):
+        assert key not in doc
+    assert doc["output"]["event_time_column"] == "time"
+    assert doc["output"]["default_context"] is True
+
+
+def test_streaming_table_qualification():
+    doc = _docs(_backend(rule_type="streaming", table_name="other.cs"), _rule(SIMPLE))[0]
+    assert doc["streaming"]["source"]["table"] == "c.other.cs"
+
+
+def test_streaming_no_warehouse_needed():
+    doc = _docs(_backend(rule_type="streaming", warehouse_id=None), _rule(SIMPLE))[0]
+    assert "streaming" in doc
+
+
+def test_streaming_summary_inlines_entity():
+    doc = _docs(_backend(rule_type="streaming"), _rule(SIMPLE, title="Encoded {x}"))[0]
+    assert doc["output"]["summary"] == f"Encoded (x) on {{{ENTITY}}}"
+
+
+def test_streaming_select_alias_inlined_and_unused_dropped():
+    extra = """lakewatch:
+  summary: "Cmd {cmd} on {sigma_entity}"
+  context:
+    c: "{cmd}"
+  select:
+    cmd: CommandLine
+    parent: "upper(aid)"
+"""
+    docs, messages = _convert_recording(_backend(rule_type="streaming"), _rule(SIMPLE, extra=extra))
+    output = docs[0]["output"]
+    assert output["summary"] == f"Cmd {{{CMD}}} on {{{ENTITY}}}"
+    assert output["context"] == {"c": f"{{{CMD}}}"}
+    assert any("parent" in m and "dropped" in m for m in messages)
+
+
+def test_streaming_brace_expression_mismatch():
+    extra = """lakewatch:
+  summary: "X {x}"
+  select:
+    x: "concat('{', aid)"
+"""
+    backend = _backend(rule_type="streaming", collect_errors=True)
+    assert _docs(backend, _rule(SIMPLE, extra=extra)) == []
+    assert "brace" in str(backend.errors[0][1])
+
+
+CIDR = """  sel:
+    DestinationIp|cidr: 10.0.0.0/8
+  condition: sel"""
+NET = "{product: windows, category: network_connection}"
+
+
+def test_streaming_rejects_cidr():
+    backend = _backend(rule_type="streaming", collect_errors=True)
+    assert _docs(backend, _rule(CIDR, logsource=NET)) == []
+    message = str(backend.errors[0][1])
+    assert "not a streaming rule" in message and "ip_cidr_contains" in message
+
+
+def test_streaming_content_pack():
+    doc = _docs(_backend(rule_type="streaming", target="content_pack", catalog_name=None, schema_name=None,
+                         table_name=None, warehouse_id=None), _rule(SIMPLE))[0]
+    assert doc["metadata"]["rule_kind"] == "v2"
+    rule = doc["rule"]
+    assert rule["streaming"]["source"] == {"table": "{{table.events}}"}
+    assert "schedule" not in rule and "batch" not in rule
+
+
+BASE = """
+title: Base
+id: 5f1b9c8e-2222-4a2b-8c3d-000000000001
+name: base
+status: test
+logsource: {product: windows, category: process_creation}
+detection:
+  sel:
+    CommandLine|contains: 'x'
+  condition: sel
+---
+title: Corr
+id: 5f1b9c8e-2222-4a2b-8c3d-000000000002
+status: test
+correlation:
+  type: event_count
+  rules:
+    - base
+  group-by:
+    - CommandLine
+  timespan: 10m
+  condition:
+    gte: 5
+"""
+
+
+def test_streaming_correlation_base_rules_batch():
+    docs, messages = _convert_recording(_backend(rule_type="streaming"), BASE)
+    assert len(docs) == 2 and all("batch" in d and "streaming" not in d for d in docs)
+    assert "contains(lower(" in docs[0]["batch"]["sql"]["query"]
+    assert any(m.startswith("rule 'Base'") and "feeds a correlation rule, emitted as a batch rule" in m
+               for m in messages)
+
+
+def test_streaming_extend_lookback_warning():
+    _, messages = _convert_recording(_backend(rule_type="streaming", extend_lookback="30m"), _rule(SIMPLE))
+    assert messages.count("extend_lookback is ignored for streaming rules") == 1
+
