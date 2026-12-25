@@ -78,7 +78,7 @@ def test_content_pack_document_shape(uuid_schema):
     doc = _docs(backend, _collection(_rule()))[0]
     assert list(doc) == ["description", "metadata", "rule"]
     assert doc["metadata"] == {
-        "rule_kind": "panther", "displayName": "Encoded PowerShell",
+        "rule_kind": "v2", "displayName": "Encoded PowerShell",
         "table_parameters": {"events": {"display_name": "Events", "parser_ids": [UUID]}},
     }
     rule = doc["rule"]

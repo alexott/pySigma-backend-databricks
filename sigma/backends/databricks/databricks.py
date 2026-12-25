@@ -2419,7 +2419,7 @@ class DatabricksBackend(TextQueryBackend):
         return {
             "description": core["description"],
             "metadata": {
-                "rule_kind": "panther",
+                "rule_kind": "v2",
                 "displayName": rule.title,
                 "table_parameters": {"events": {"display_name": "Events", "parser_ids": [schema.uuid]}},
             },

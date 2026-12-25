@@ -14,6 +14,8 @@ All notable changes to this project are documented in this file. The format is b
   now fail instead of being dropped silently.
 - **Python 3.11 is now the minimum supported version** (was 3.10), as pySigma 2.x
   requires Python 3.11+.
+- **Content-pack documents use `metadata.rule_kind: v2`** (was `panther`). The content
+  marketplace accepts `panther` only until every published pack carries `v2`.
 
 ## [0.2.1] - 2026-12-02
 

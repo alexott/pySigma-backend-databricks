@@ -81,7 +81,7 @@ Abbreviated `content_pack` document:
 ```yaml
 description: ...
 metadata:
-  rule_kind: panther
+  rule_kind: v2
   displayName: Encoded PowerShell
   table_parameters:
     events:
