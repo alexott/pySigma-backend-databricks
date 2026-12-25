@@ -886,3 +886,14 @@ def test_validate_streaming_without_warehouse():
     created = client.of("create")[0][1]
     assert "batch" not in created
     assert client.of("validate")[0][3] is None
+
+
+def test_backticked_server_table_is_unchanged():
+    # lw-field returns the source table as `catalog`.`schema`.table (checked 2026-12-25).
+    rule = _streaming("x")
+    have = _server(rule, "i")
+    have["streaming"] = {"source": {"table": "`c`.`s`.t"}, "predicate": {"expression": "a = 1"}}
+    assert plan_rule(rule, have, False).action == "noop"
+    have["streaming"]["source"]["table"] = "`c`.`s`.other"
+    plan = plan_rule(rule, have, False)
+    assert plan.action == "update" and plan.update_mask == ["streaming"]

@@ -81,6 +81,19 @@ def apply_location(
     return out
 
 
+def _normalized(have: Dict[str, Any]) -> Dict[str, Any]:
+    """Return ``have`` with the backticks of ``streaming.source.table`` removed, for comparison.
+
+    The server returns the source table with backtick-quoted parts; files have ``catalog.schema.table``.
+    """
+    table = ((have.get("streaming") or {}).get("source") or {}).get("table")
+    if not isinstance(table, str) or "`" not in table:
+        return have
+    out = copy.deepcopy(have)
+    out["streaming"]["source"]["table"] = table.replace("`", "")
+    return out
+
+
 def rule_type_of(rule: Dict[str, Any]) -> Optional[str]:
     """Return ``streaming`` or ``batch`` from the rule's keys, or ``None`` when it has neither."""
     if rule.get("streaming") is not None:
@@ -226,6 +239,7 @@ def plan_rule(want: Dict[str, Any], have: Optional[Dict[str, Any]], force: bool)
         adjusted["schedule"]["enabled"] = (
             bool(have_schedule.get("enabled", False)) if isinstance(have_schedule, dict) else False
         )
+    have = _normalized(have)
     changed = sorted(k for k, v in adjusted.items() if k not in IDENTITY_KEYS and not subset(v, have.get(k)))
     if not changed:
         return Plan("noop", name, [], {}, rule_id, etag, None, adjusted)
