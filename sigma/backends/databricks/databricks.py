@@ -17,6 +17,7 @@ from typing import (
     Iterator,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Pattern,
     Sequence,
@@ -94,11 +95,19 @@ from .lakewatch_report import (
     ConversionReport,
     LakewatchApproximateWarning,
     LakewatchPrunedWarning,
+    LakewatchStreamingWarning,
     describe_fields,
     discovery_summary,
     pruned_line,
     rule_fields,
     write_report,
+)
+from .lakewatch_streaming import (
+    StreamingMismatchError,
+    check_predicate,
+    inline_placeholders,
+    like_literal,
+    qualify_table,
 )
 from .ocsf_fields import split_ocsf_path
 from .prune import PruneFailure, prune_condition, unmarked
@@ -389,6 +398,7 @@ class DatabricksBackend(TextQueryBackend):
                  output_dir: Optional[str] = None,
                  overrides: Optional[str] = None,
                  target: Optional[str] = None,
+                 rule_type: Optional[str] = None,
                  **kwargs):
         """Initialize Databricks backend with optional Lakewatch, raw-log, CIDR and OCSF options.
 
@@ -448,6 +458,10 @@ class DatabricksBackend(TextQueryBackend):
         # Lakewatch v2 rules are emitted disabled unless enabled=true: review before scheduling.
         self.enabled = bool(self._parse_bool_option("enabled", enabled))
         self.target = self._parse_target(target)
+        # batch (default), streaming or auto; see lakewatch_streaming and the Streaming rules docs.
+        self.rule_type = self._parse_rule_type(rule_type)
+        # True while the current profile result is rendered as a streaming predicate.
+        self._streaming_now = False
         self._target_given = target is not None
         # Whether enabled was passed at all (it is parsed to a plain bool above).
         self._enabled_given = enabled is not None and str(enabled).strip() != ""
@@ -497,6 +511,15 @@ class DatabricksBackend(TextQueryBackend):
         if normalized not in ("workspace", "content_pack"):
             raise SigmaConfigurationError(
                 f"invalid -O target value {value!r}: expected content_pack or workspace")
+        return normalized
+
+    @staticmethod
+    def _parse_rule_type(value: Optional[str]) -> str:
+        """Parse the ``rule_type`` option: ``batch`` (default), ``streaming`` or ``auto``."""
+        normalized = (value or "").strip().lower() or "batch"
+        if normalized not in ("batch", "streaming", "auto"):
+            raise SigmaConfigurationError(
+                f"invalid -O rule_type value {value!r}: expected batch, streaming or auto")
         return normalized
 
     @staticmethod
@@ -1062,6 +1085,11 @@ class DatabricksBackend(TextQueryBackend):
         return literal.lower() if literal.isascii() else f"lower({literal})"
 
     @staticmethod
+    def _like_match(field: str, value: SigmaString, prefix: bool, suffix: bool) -> str:
+        """Render a case-insensitive prefix/suffix/substring match for a streaming predicate (ILIKE)."""
+        return f"{field} ILIKE {like_literal(str(value), prefix, suffix)}"
+
+    @staticmethod
     def sql_quote_regex(pattern: str) -> str:
         """Escape a regex for embedding into a single-quoted Spark SQL string literal (without quotes)."""
         return pattern.replace("\\", "\\\\").replace("'", "\\'")
@@ -1109,6 +1137,8 @@ class DatabricksBackend(TextQueryBackend):
                 and sigma_value.endswith(SpecialChars.WILDCARD_MULTI)  # String ends with wildcard
                 and not sigma_value[:-1].contains_special()  # Remainder of string doesn't contain special characters
             ):
+                if self._streaming_now:
+                    return self._like_match(self.escape_and_quote_field(cond.field), sigma_value[:-1], False, True)
                 expr = self.startswith_expression  # If all conditions are fulfilled, use 'startswith' operator
                 # instead of equal token
                 value = self.lower_literal(sigma_value[:-1])
@@ -1119,6 +1149,8 @@ class DatabricksBackend(TextQueryBackend):
                 and sigma_value.startswith(SpecialChars.WILDCARD_MULTI)
                 and not sigma_value[1:].contains_special()
             ):
+                if self._streaming_now:
+                    return self._like_match(self.escape_and_quote_field(cond.field), sigma_value[1:], True, False)
                 expr = self.endswith_expression
                 value = self.lower_literal(sigma_value[1:])
             elif (  # contains: string starts and ends with wildcard
@@ -1127,6 +1159,8 @@ class DatabricksBackend(TextQueryBackend):
                 and sigma_value.endswith(SpecialChars.WILDCARD_MULTI)
                 and not sigma_value[1:-1].contains_special()
             ):
+                if self._streaming_now:
+                    return self._like_match(self.escape_and_quote_field(cond.field), sigma_value[1:-1], True, True)
                 expr = self.contains_expression
                 value = self.lower_literal(sigma_value[1:-1])
             elif (  # wildcard match expression: string contains wildcard
@@ -1173,18 +1207,24 @@ class DatabricksBackend(TextQueryBackend):
             and value.endswith(SpecialChars.WILDCARD_MULTI)
             and not value[1:-1].contains_special()):
             # *keyword* -> contains()
+            if self._streaming_now:
+                return self._like_match(field, value[1:-1], True, True)
             val_str = self.lower_literal(value[1:-1])
             return self.contains_expression.format(field=field, value=val_str)
         elif (self.startswith_expression is not None
               and value.endswith(SpecialChars.WILDCARD_MULTI)
               and not value[:-1].contains_special()):
             # keyword* -> startswith()
+            if self._streaming_now:
+                return self._like_match(field, value[:-1], False, True)
             val_str = self.lower_literal(value[:-1])
             return self.startswith_expression.format(field=field, value=val_str)
         elif (self.endswith_expression is not None
               and value.startswith(SpecialChars.WILDCARD_MULTI)
               and not value[1:].contains_special()):
             # *keyword -> endswith()
+            if self._streaming_now:
+                return self._like_match(field, value[1:], True, False)
             val_str = self.lower_literal(value[1:])
             return self.endswith_expression.format(field=field, value=val_str)
         elif (self.wildcard_match_expression is not None
@@ -1194,6 +1234,8 @@ class DatabricksBackend(TextQueryBackend):
             return self.wildcard_match_expression.format(field=field, value=val_str)
         else:
             # Plain keyword -> contains() (most common case)
+            if self._streaming_now:
+                return self._like_match(field, value, True, True)
             val_str = self.lower_literal(value)
             if self.contains_expression:
                 return self.contains_expression.format(field=field, value=val_str)
@@ -1444,6 +1486,10 @@ class DatabricksBackend(TextQueryBackend):
                 )
             return False
         if self.ocsf is True or self._ocsf_pipeline_selected():
+            if self.rule_type != "batch":
+                raise SigmaConfigurationError(
+                    f"-O rule_type={self.rule_type} needs Lakewatch parsed tables (-O parsers=...) and "
+                    "cannot be combined with OCSF mode")
             if self.target == "content_pack":
                 raise SigmaConfigurationError(
                     "-O target=content_pack needs Lakewatch parsed tables and cannot be combined "
@@ -1491,7 +1537,8 @@ class DatabricksBackend(TextQueryBackend):
                 "Lakewatch v2 rules require the target Unity Catalog location: "
                 "set the catalog_name and schema_name options (-O catalog_name=... -O schema_name=...)."
             )
-        if not pack and not (self.warehouse_id or "").strip():
+        # Streaming rules need no warehouse; batch documents check it when they are built.
+        if not pack and self.rule_type == "batch" and not (self.warehouse_id or "").strip():
             raise SigmaConfigurationError(
                 "Lakewatch rules require a SQL warehouse: set -O warehouse_id=... "
                 "(the server rejects batch rules without one: RULE_BATCH_PYSPARK_DISABLED)"
@@ -1769,6 +1816,11 @@ class DatabricksBackend(TextQueryBackend):
         )
         rule_copy = copy.deepcopy(rule)
         self._current_rule = rule_copy
+        streaming = output_format == "lakewatch" and self.rule_type != "batch"
+        # Base rules of correlations write the signals their correlations read: always batch.
+        feeds_correlation = (streaming and self.target != "content_pack"
+                             and bool(getattr(rule, "_backreferences", None)))
+        self._set_streaming(streaming and not feeds_correlation)
         first_error = len(self.errors)
         key, result = self._report.result(rule, f"{selected[0].profile}@{selected[0].version}")
         self._current_report_key = key
@@ -1776,7 +1828,30 @@ class DatabricksBackend(TextQueryBackend):
             selected[0], block, selected[1], rule_fields(rule))
         try:
             with self._recording_warnings(result):
-                converted = super().convert_rule(rule_copy, *args, **kwargs)
+                if feeds_correlation:
+                    self._warn("feeds a correlation rule, emitted as a batch rule")
+                try:
+                    converted = super().convert_rule(rule_copy, *args, **kwargs)
+                except StreamingMismatchError as mismatch:
+                    # auto: the rule doesn't fit a streaming rule; convert a fresh copy as batch.
+                    first_pass = list(result["warnings"])
+                    del self.errors[first_error:]
+                    self._set_streaming(False)
+                    rule_copy = copy.deepcopy(rule)
+                    self._current_rule = rule_copy
+                    self._current_pruned = []
+                    self._condition_depth = 0
+                    self._atoms = {}
+                    self._raw_warned = False
+                    result["streaming_fallback"] = mismatch.reason
+                    self._warn(f"not a streaming rule ({mismatch.reason}); emitted as a batch rule",
+                               LakewatchStreamingWarning)
+                    converted = super().convert_rule(rule_copy, *args, **kwargs)
+                    # The second pass repeats the first pass's warnings (unless the filters hide them).
+                    result["warnings"] = first_pass + [w for w in result["warnings"][len(first_pass):]
+                                                       if w not in first_pass]
+                if output_format == "lakewatch" and self.rule_type != "batch":
+                    result["rule_type"] = "streaming" if self._streaming_now else "batch"
                 if output_format == "lakewatch" and not rule_copy._output and len(self.errors) == first_error:
                     if self.target == "content_pack":
                         self._report.mark_skipped(key, "referenced by a correlation rule (content_pack)")
@@ -1796,6 +1871,7 @@ class DatabricksBackend(TextQueryBackend):
                 error.rule = rule
             raise
         finally:
+            self._set_streaming(False)
             self._current_report_key = None
             # Report collected errors against the rule that was passed in, not its copy.
             self.errors[first_error:] = [
@@ -1806,6 +1882,15 @@ class DatabricksBackend(TextQueryBackend):
                 if isinstance(collected, LakewatchConversionError) and collected.rule is rule_copy:
                     collected.rule = rule
             self._record_errors(result, rule, first_error)
+
+    def _set_streaming(self, on: bool) -> None:
+        """Switch the rendering of the current conversion to (or back from) streaming predicates.
+
+        Field-to-field matches keep their batch rendering: as ``ILIKE concat(...)`` the other
+        field's value would be a LIKE pattern, and a backslash in it fails at run time. So the
+        ``endswith()`` form streams, and ``startswith()``/``contains()`` don't fit (batch in auto).
+        """
+        self._streaming_now = on
 
     def _output_columns(self, aliases: Sequence[str]) -> Set[str]:
         """Lower-case output columns: top-level schema columns, select aliases and sigma_entity."""
@@ -2141,7 +2226,7 @@ class DatabricksBackend(TextQueryBackend):
         """Build a Lakewatch v2 batch rule document (workspace or content pack) for a Sigma query."""
         status, sql, core = self._lakewatch_body(rule, query)
         size = len(sql.encode("utf-8"))
-        if size > V2_SQL_MAX_BYTES:
+        if "batch" in core and size > V2_SQL_MAX_BYTES:
             raise self._parsed_error(
                 f"query is {size} bytes, over the Lakewatch limit of {V2_SQL_MAX_BYTES} bytes")
         if self._discovering:
@@ -2151,7 +2236,8 @@ class DatabricksBackend(TextQueryBackend):
         else:
             doc = self._workspace_document(core)
         envelope: Dict[str, Any] = {"status": status, "sql": sql, "rule_name": core["rule_name"], "doc": doc,
-                                    "sigma_id": self._base_rule_key(rule)}
+                                    "sigma_id": self._base_rule_key(rule),
+                                    "rule_type": "streaming" if "streaming" in core else "batch"}
         if self._current_report_key is not None:
             envelope["report_key"] = self._current_report_key
             self._base_rules[self._current_report_key] = rule
@@ -2204,19 +2290,32 @@ class DatabricksBackend(TextQueryBackend):
             self._check_placeholders(summary, columns)
             for value in (context or {}).values():
                 self._check_placeholders(value, columns, "context value")
-        sql = "" if not query.strip() else (
-            f"SELECT {select_list}\nFROM {table}\n"
-            f"WHERE IN_TIMERANGE(time)\n"
-            f"  AND ({query})"
-        )
+        streaming = self._streaming_now and self._current_profile is not None
+        if streaming:
+            sql = query.strip()
+            reason = check_predicate(sql)
+            if reason is not None:
+                self._not_streaming(reason)
+            summary, context = self._streaming_output(summary, context, select)
+        else:
+            sql = "" if not query.strip() else (
+                f"SELECT {select_list}\nFROM {table}\n"
+                f"WHERE IN_TIMERANGE(time)\n"
+                f"  AND ({query})"
+            )
         doc = self._lakewatch_metadata(
             rule, rule_name_suffix, profile_ref, converter_version=not pack,
             pruned_fields=self._current_pruned if self._current_profile else ())
-        if self.extend_lookback:
-            doc["timerange"] = {"extend_lookback": self.extend_lookback}
-        doc["batch"] = {"sql": {"query": sql}}
+        if streaming:
+            # A streaming rule runs continuously: no timing, window, deduplication or warehouse.
+            doc["schedule"] = {}
+            doc["streaming"] = {"source": {"table": table}, "predicate": {"expression": sql}}
+        else:
+            if self.extend_lookback:
+                doc["timerange"] = {"extend_lookback": self.extend_lookback}
+            doc["batch"] = {"sql": {"query": sql}}
         # A base rule of a correlation (parsed mode, not a content pack) writes signals.
-        correlated = (self._current_profile is not None and self.target != "content_pack"
+        correlated = (not streaming and self._current_profile is not None and self.target != "content_pack"
                       and bool(getattr(rule, "_backreferences", None)))
         if correlated:
             # Overlapping runs must not write the same signal twice (it would inflate the counts).
@@ -2235,6 +2334,41 @@ class DatabricksBackend(TextQueryBackend):
         if mitre:
             doc["mitre"] = mitre
         return rule_status, sql, doc
+
+    def _not_streaming(self, reason: str) -> NoReturn:
+        """Reject the streaming form of the current rule: fall back to batch (auto) or fail."""
+        if self.rule_type == "auto":
+            raise StreamingMismatchError(reason)
+        raise self._parsed_error(f"not a streaming rule: {reason}")
+
+    def _streaming_output(self, summary: str, context: Optional[Dict[str, str]], select: Mapping[str, str]
+                          ) -> Tuple[str, Optional[Dict[str, str]]]:
+        """Inline the entity and select expressions into the summary and context placeholders.
+
+        A streaming rule has no SELECT list: its placeholders read the source row, so
+        ``{sigma_entity}`` and ``{<alias>}`` become ``{<expression>}``. Select entries that no
+        placeholder uses are dropped with a warning.
+        """
+        assert self._current_profile is not None
+        profile = self._current_profile[0]
+        exprs: Dict[str, str] = {}
+        if profile.entity:
+            exprs["sigma_entity"] = self._resolve_output_expr(profile.entity)
+        exprs.update((alias.lower(), self._resolve_output_expr(value)) for alias, value in select.items())
+        templates = [summary, *(context or {}).values()]
+        used = {name.lower() for template in templates for name in placeholders(template)}
+        inlined = {name: expr for name, expr in exprs.items() if name in used}
+        for name, expr in inlined.items():
+            if "{" in expr or "}" in expr:
+                self._not_streaming(f"the expression of {{{name}}} contains a brace and can't be inlined")
+        unused = [alias for alias in select if alias.lower() not in used]
+        if unused:
+            self._warn(f"select entries not used by the summary or context are dropped for streaming "
+                       f"rules: {', '.join(unused)}")
+        summary = inline_placeholders(summary, inlined)
+        if context is not None:
+            context = {key: inline_placeholders(value, inlined) for key, value in context.items()}
+        return summary, context
 
     def _lakewatch_metadata(self, rule: Any, rule_name_suffix: str, profile_ref: Optional[str],
                             converter_version: bool = True, pruned_fields: Sequence[str] = ()) -> Dict[str, Any]:
@@ -2384,7 +2518,7 @@ class DatabricksBackend(TextQueryBackend):
                 "Lakewatch v2 rules require the target Unity Catalog location: "
                 "set the catalog_name and schema_name options (-O catalog_name=... -O schema_name=...)."
             )
-        if not (self.warehouse_id or "").strip():
+        if "batch" in core and not (self.warehouse_id or "").strip():
             raise SigmaConfigurationError(
                 "Lakewatch rules require a SQL warehouse: set -O warehouse_id=... "
                 "(the server rejects batch rules without one: RULE_BATCH_PYSPARK_DISABLED)"
@@ -2393,6 +2527,9 @@ class DatabricksBackend(TextQueryBackend):
         for key, value in core.items():
             if key == "schedule":
                 value = {**value, "enabled": self.enabled}
+            elif key == "streaming":
+                source = {"table": qualify_table(value["source"]["table"], catalog_name, schema_name)}
+                value = {**value, "source": source}
             elif key == "batch":
                 batch: Dict[str, Any] = {}
                 batch["warehouse_id"] = self.warehouse_id.strip()
@@ -2415,11 +2552,12 @@ class DatabricksBackend(TextQueryBackend):
         profile, schema, _ = self._current_profile
         body: Dict[str, Any] = {"rule_name": core["rule_name"],
                                 "content_resource_id": content_resource_id(str(rule.id), profile.profile, index)}
-        body.update((k, v) for k, v in core.items() if k != "rule_name")
+        body.update((k, v) for k, v in core.items()
+                    if k != "rule_name" and not (k == "schedule" and "streaming" in core))
         return {
             "description": core["description"],
             "metadata": {
-                "rule_kind": "panther",
+                "rule_kind": "v2",
                 "displayName": rule.title,
                 "table_parameters": {"events": {"display_name": "Events", "parser_ids": [schema.uuid]}},
             },
@@ -2467,6 +2605,8 @@ class DatabricksBackend(TextQueryBackend):
         documents = self._lakewatch_documents(queries)
         if documents:
             self._warn_lakewatch_options()
+            if self.extend_lookback and any(e.get("rule_type") == "streaming" for e in documents):
+                warnings.warn("extend_lookback is ignored for streaming rules", UserWarning, stacklevel=2)
         # rule_name must be unique within the target schema: suffix duplicates.
         used = {"conversion_report"} if self.output_dir and self.target != "content_pack" else set()
         resource_ids: Dict[str, str] = {}

@@ -108,13 +108,14 @@ Options are passed as `-O key=value`.
 | `table_map` | *(none)* | `profile:table,profile:table` for several parsers. Every selected profile needs a table. |
 | `catalog_name` | *(required)* | `catalog_name` of the rule, also used as `batch.sql.default_catalog_name` to resolve unqualified tables. Conversion fails if it's unset. |
 | `schema_name` | *(required)* | `schema_name` of the rule, also used as `batch.sql.default_schema_name`. Conversion fails if it's unset. |
-| `warehouse_id` | *(required)* | `batch.warehouse_id`: the SQL warehouse that runs the rule. Conversion fails if it's unset (the server rejects batch rules without one). |
+| `warehouse_id` | *(required for batch rules)* | `batch.warehouse_id`: the SQL warehouse that runs the rule. A batch rule fails if it's unset (the server rejects batch rules without one). Streaming rules don't need it. |
 | `schedule` | `24h` | Rule schedule (Lakewatch duration). |
 | `extend_lookback` | *(none)* | `timerange.extend_lookback`: widens the time window beyond the schedule. |
 | `enabled` | `false` | `schedule.enabled`. Set `-O enabled=true` to schedule the rules immediately. |
 | `default_fidelity` | *(from status)* | Override the rule fidelity. Accepts both `Investigative` and `FIDELITY_INVESTIGATIVE`. |
 | `default_category` | `Static Signature` | Rule category. |
 | `output_dir` | *(none)* | Write one file per rule, and `conversion_report.yaml`, into this directory. |
+| `rule_type` | `batch` | `batch`, `streaming` or `auto`. `streaming` emits streaming rules and fails the rules that don't fit the streaming predicate allowlist; `auto` emits streaming rules where they fit and batch rules otherwise (see [Streaming rules](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/lakewatch-output.md#streaming-rules)). |
 | `target` | `workspace` | `workspace` creates rules for the Lakewatch API, `content_pack` the rule documents of a Lakewatch content pack (see [Target modes](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/lakewatch-output.md#target-modes)). |
 | `overrides` | *(none)* | YAML file with per-rule alert `summary`, `context` and `select` settings (see [Alert summaries](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/lakewatch-output.md#alert-summaries)). |
 | `lakewatch_profiles_dir` | *(none)* | Directory with your own `*.yml` profiles. They are added to the built-in ones, and an id replaces a built-in id (see [Writing profiles](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/writing-profiles.md)). |
@@ -127,7 +128,9 @@ and objective, `level` the severity, `attack.*` tags the MITRE entries, and `fal
 runbook. Sigma `stable` rules get `FIDELITY_INVESTIGATIVE`, and all others `FIDELITY_DEVELOPMENT`.
 The full mapping is in
 [Lakewatch rule output](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/lakewatch-output.md#rule-metadata).
-Only batch rules are generated (streaming is future work).
+Rules are batch rules by default. `-O rule_type=streaming` or `-O rule_type=auto` makes
+[streaming rules](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/lakewatch-output.md#streaming-rules)
+(experimental), which check each new row as it arrives.
 
 A profile lists the Sigma fields its parser has no data for as `unsupported`, for example
 `OriginalFileName`. By default, a rule that uses one converts in a narrower form when dropping the

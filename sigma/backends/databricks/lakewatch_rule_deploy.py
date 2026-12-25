@@ -50,25 +50,57 @@ def apply_location(
 ) -> Dict[str, Any]:
     """Return a deep copy of ``doc`` retargeted to ``catalog``, ``schema`` and ``warehouse``.
 
-    The ``batch.sql`` default catalog and schema change only when they equal the value being replaced.
-    ``warehouse`` replaces ``batch.warehouse_id``, creating ``batch`` when it is missing.
+    The ``batch.sql`` default catalog and schema, and the catalog and schema parts of a streaming
+    rule's ``streaming.source.table``, change only when they equal the value being replaced.
+    ``warehouse`` replaces ``batch.warehouse_id``, creating ``batch`` when it is missing; streaming
+    rules have no warehouse and are left alone.
     """
     out = copy.deepcopy(doc)
-    if warehouse is not None:
+    streaming = out.get("streaming")
+    if warehouse is not None and streaming is None:
         if not isinstance(out.get("batch"), dict):
             out["batch"] = {}
         out["batch"]["warehouse_id"] = warehouse
     sql = (out.get("batch") or {}).get("sql")
-    for value, key, default_key in (
-        (catalog, "catalog_name", "default_catalog_name"),
-        (schema, "schema_name", "default_schema_name"),
+    source = streaming.get("source") if isinstance(streaming, dict) else None
+    for value, key, default_key, part in (
+        (catalog, "catalog_name", "default_catalog_name", 0),
+        (schema, "schema_name", "default_schema_name", 1),
     ):
         if value is None:
             continue
         if isinstance(sql, dict) and sql.get(default_key) == out.get(key):
             sql[default_key] = value
+        table = source.get("table") if isinstance(source, dict) else None
+        if isinstance(table, str) and "{{" not in table:
+            parts = table.split(".")
+            if len(parts) == 3 and parts[part] == out.get(key):
+                parts[part] = value
+                source["table"] = ".".join(parts)  # type: ignore[index]
         out[key] = value
     return out
+
+
+def _normalized(have: Dict[str, Any]) -> Dict[str, Any]:
+    """Return ``have`` with the backticks of ``streaming.source.table`` removed, for comparison.
+
+    The server returns the source table with backtick-quoted parts; files have ``catalog.schema.table``.
+    """
+    table = ((have.get("streaming") or {}).get("source") or {}).get("table")
+    if not isinstance(table, str) or "`" not in table:
+        return have
+    out = copy.deepcopy(have)
+    out["streaming"]["source"]["table"] = table.replace("`", "")
+    return out
+
+
+def rule_type_of(rule: Dict[str, Any]) -> Optional[str]:
+    """Return ``streaming`` or ``batch`` from the rule's keys, or ``None`` when it has neither."""
+    if rule.get("streaming") is not None:
+        return "streaming"
+    if rule.get("batch") is not None:
+        return "batch"
+    return None
 
 
 def _expand(path: str) -> List[Path]:
@@ -184,6 +216,12 @@ def plan_rule(want: Dict[str, Any], have: Optional[Dict[str, Any]], force: bool)
         return Plan("create", name, [], copy.deepcopy(want), None, None, None, want)
 
     rule_id, etag = have.get("rule_id"), have.get("etag")
+    want_type, have_type = rule_type_of(want), rule_type_of(have)
+    if want_type and have_type and want_type != have_type:
+        # A rule's type can't change, and this tool never deletes rules (so --force doesn't help).
+        reason = (f"rule type can't change (server: {have_type}, file: {want_type}); "
+                  "delete the server rule or rename")
+        return Plan("conflict", name, [], {}, rule_id, etag, reason, want)
     want_id, have_id = _sigma_id(want), _sigma_id(have)
     owned = have_id is not None and have_id == want_id
     reason = None
@@ -201,6 +239,7 @@ def plan_rule(want: Dict[str, Any], have: Optional[Dict[str, Any]], force: bool)
         adjusted["schedule"]["enabled"] = (
             bool(have_schedule.get("enabled", False)) if isinstance(have_schedule, dict) else False
         )
+    have = _normalized(have)
     changed = sorted(k for k, v in adjusted.items() if k not in IDENTITY_KEYS and not subset(v, have.get(k)))
     if not changed:
         return Plan("noop", name, [], {}, rule_id, etag, None, adjusted)
@@ -485,7 +524,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--force", action="store_true", help="overwrite rules that were not made from this Sigma rule")
     parser.add_argument(
         "--warehouse-id",
-        help="replace batch.warehouse_id in every rule; also used for the validateRule SQL dry run",
+        help=("replace batch.warehouse_id in every batch rule (streaming rules have no warehouse); "
+              "also used for the validateRule SQL dry run"),
     )
     parser.add_argument("--catalog", help="replace catalog_name in every rule")
     parser.add_argument("--schema", help="replace schema_name in every rule")

@@ -19,9 +19,9 @@ output.
 | `--dry-run` | Validate and print the planned changes with their bodies; write nothing. |
 | `--validate-only` | Validate the rules that would be created, updated or overwritten; write nothing. Unchanged and conflicting rules aren't validated. |
 | `--force` | Overwrite rules that were not made from this Sigma rule. |
-| `--warehouse-id ID` | Deploy with another SQL warehouse than the one in the files: replaces `batch.warehouse_id` in every rule. Also used for the validateRule SQL dry run, which otherwise uses each rule's own warehouse. |
-| `--catalog C` | Replace `catalog_name` in every rule. `batch.sql.default_catalog_name` follows if it equals the original catalog. |
-| `--schema S` | Replace `schema_name` in every rule. `batch.sql.default_schema_name` follows if it equals the original schema. |
+| `--warehouse-id ID` | Deploy with another SQL warehouse than the one in the files: replaces `batch.warehouse_id` in every batch rule. Streaming rules have no warehouse and are left alone. Also used for the validateRule SQL dry run, which otherwise uses each rule's own warehouse. |
+| `--catalog C` | Replace `catalog_name` in every rule. `batch.sql.default_catalog_name`, and the catalog part of a streaming rule's `streaming.source.table`, follow if they equal the original catalog. |
+| `--schema S` | Replace `schema_name` in every rule. `batch.sql.default_schema_name`, and the schema part of a streaming rule's `streaming.source.table`, follow if they equal the original schema. |
 | `--json` | Print the result as JSON. |
 
 `--dry-run` and `--validate-only` are mutually exclusive.
@@ -39,7 +39,13 @@ output.
   never enables or disables a rule.
 * Nothing is ever deleted.
 * Every rule is checked with the server's validateRule before it's written. The SQL dry run runs on
-  the rule's `batch.warehouse_id`. Rules with errors are reported as `invalid` and skipped.
+  the rule's `batch.warehouse_id`. Streaming rules are validated without a warehouse; the server
+  checks their predicate and the columns of the source table. Rules with errors are reported as
+  `invalid` and skipped.
+* A rule's type can't change. When the server has a batch rule and the file a streaming rule with
+  the same name, or the other way round, the rule is a conflict: `rule type can't change (server:
+  batch, file: streaming); delete the server rule or rename`. `--force` doesn't change this,
+  because nothing is ever deleted.
 * Creating or updating a rule starts a one-time run of it on the server. The output ends with a note
   when anything was written.
 * Content-pack documents are rejected: `content-pack documents can't be deployed with

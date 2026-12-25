@@ -832,3 +832,68 @@ def test_warehouse_change_in_update_mask(tmp_path):
     assert main([path, "--warehouse-id", "new"], client_factory=lambda p: client) == EXIT_OK
     _, rule_id, fields, mask, _etag = client.of("update")[0]
     assert rule_id == "rid" and "batch" in mask and fields["batch"]["warehouse_id"] == "new"
+
+
+# --- streaming rules ----------------------------------------------------------------------
+
+def _streaming(name: str, table: str = "c.s.t", **extra: Any) -> Dict[str, Any]:
+    doc = _rule(name, **extra)
+    del doc["batch"]
+    doc["streaming"] = {"source": {"table": table}, "predicate": {"expression": "a = 1"}}
+    return doc
+
+
+def test_rule_type_of():
+    from sigma.backends.databricks.lakewatch_rule_deploy import rule_type_of
+    assert rule_type_of(_rule("x")) == "batch"
+    assert rule_type_of(_streaming("x")) == "streaming"
+    assert rule_type_of({"rule_name": "x"}) is None
+
+
+def test_apply_location_streaming_no_batch():
+    out = apply_location(_streaming("x"), None, None, "w")
+    assert "batch" not in out and out["streaming"]["source"]["table"] == "c.s.t"
+
+
+def test_apply_location_retargets_source_table():
+    assert apply_location(_streaming("x"), "c2", None)["streaming"]["source"]["table"] == "c2.s.t"
+    assert apply_location(_streaming("x"), "c2", "s2")["streaming"]["source"]["table"] == "c2.s2.t"
+    assert apply_location(_streaming("x"), None, "s2")["streaming"]["source"]["table"] == "c.s2.t"
+    assert apply_location(_streaming("x", table="x.y.t"), "c2", "s2")["streaming"]["source"]["table"] == "x.y.t"
+    assert apply_location(_streaming("x", table="{{table.events}}"), "c2", "s2")["streaming"]["source"][
+        "table"] == "{{table.events}}"
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_type_change_conflict(force):
+    plan = plan_rule(_streaming("x"), _server(_rule("x"), "i"), force)
+    assert plan.action == "conflict"
+    assert plan.reason == ("rule type can't change (server: batch, file: streaming); "
+                           "delete the server rule or rename")
+    reverse = plan_rule(_rule("x"), _server(_streaming("x"), "i"), force)
+    assert reverse.action == "conflict" and "server: streaming, file: batch" in reverse.reason
+
+
+def test_type_unknown_no_conflict():
+    have = _server(_rule("x"), "i")
+    del have["batch"]
+    assert plan_rule(_streaming("x"), have, False).action == "update"
+
+
+def test_validate_streaming_without_warehouse():
+    client = FakeClient()
+    _run(_docs(_streaming("x")), client, warehouse_id="w")
+    created = client.of("create")[0][1]
+    assert "batch" not in created
+    assert client.of("validate")[0][3] is None
+
+
+def test_backticked_server_table_is_unchanged():
+    # lw-field returns the source table as `catalog`.`schema`.table (checked 2026-12-25).
+    rule = _streaming("x")
+    have = _server(rule, "i")
+    have["streaming"] = {"source": {"table": "`c`.`s`.t"}, "predicate": {"expression": "a = 1"}}
+    assert plan_rule(rule, have, False).action == "noop"
+    have["streaming"]["source"]["table"] = "`c`.`s`.other"
+    plan = plan_rule(rule, have, False)
+    assert plan.action == "update" and plan.update_mask == ["streaming"]

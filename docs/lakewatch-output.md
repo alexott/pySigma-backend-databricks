@@ -6,8 +6,8 @@ conversion options are listed in the [README](../README.md#lakewatch-options).
 
 ## Rule metadata
 
-Only batch rules are generated (streaming is future work). Sigma metadata maps to Lakewatch as
-follows:
+Rules are batch rules unless `-O rule_type` asks for streaming rules (see
+[Streaming rules](#streaming-rules)). Sigma metadata maps to Lakewatch as follows:
 
 * `title`→`output.summary`, `description`→`description`/`objective`, `level`→`severity`, and `attack.*` tags→`mitre`.
 * The SQL filters on `IN_TIMERANGE(time)`, which follows the schedule.
@@ -81,7 +81,7 @@ Abbreviated `content_pack` document:
 ```yaml
 description: ...
 metadata:
-  rule_kind: panther
+  rule_kind: v2
   displayName: Encoded PowerShell
   table_parameters:
     events:
@@ -120,6 +120,99 @@ In `content_pack` mode:
   `-O lakewatch_schemas=<file>` file.
 * `catalog_name`, `schema_name`, `warehouse_id`, `table_name`, `table_map` and `enabled` are
   ignored, with one warning.
+
+## Streaming rules
+
+A [streaming rule](https://docs.databricks.com/aws/en/lakewatch/detections/streaming-detection-rules)
+checks each newly appended row of one table with a row predicate, on compute that Lakewatch
+manages. It has no SQL query, warehouse, schedule timing, time window or deduplication: each
+matching row is one signal. Streaming rules are experimental in Lakewatch, and their behavior and
+limits can change.
+
+`-O rule_type` chooses the rule type:
+
+* `batch` (the default): every rule is a batch rule, as before.
+* `streaming`: every rule is a streaming rule. A rule whose condition doesn't fit the streaming
+  predicate allowlist fails with `not a streaming rule: <reason>`, for example
+  `not a streaming rule: ip_cidr_contains() is not allowed in a streaming predicate`.
+* `auto`: a streaming rule where the condition fits, and a batch rule otherwise. Each fallback
+  issues a `LakewatchStreamingWarning` with the reason. Each profile of a rule is decided on its
+  own, so one Sigma rule can give a streaming rule for one parser and a batch rule for another.
+
+`rule_type` needs parsed-table mode (`-O parsers=...`). It can't be combined with OCSF mode.
+
+### What fits
+
+A streaming predicate allows only comparisons, `AND`/`OR`/`NOT`, `LIKE`/`ILIKE`/`RLIKE`, `IN`
+with literals, `IS [NOT] NULL`, `CASE`, `CAST`/`TRY_CAST` and the functions `coalesce`, `upper`,
+`lower`, `concat`, `typeof`, `endswith` and `try_variant_get`, up to 32,768 characters. The
+backend renders `startswith`, `endswith` and `contains` matches as `ILIKE` for streaming rules
+(`f ILIKE 'abc%'`, `f ILIKE '%abc'`, `f ILIKE '%abc%'`, with `%`, `_` and `\` escaped).
+`ILIKE` compares lower-cased values, like the batch `lower()` comparisons. Regular expressions
+and wildcards stay `rlike`, and equality stays `lower(f) = 'v'`.
+
+These never fit and need batch rules:
+
+* Windows EventData fields (the profiles read them with `filter()` and `try_element_at()`), so
+  the Windows profiles give batch rules;
+* CIDR matches (`ip_cidr_contains`), matches on any element of an array (`exists`), and matches on
+  the JSON text of a VARIANT (`to_json`);
+* correlation rules and the rules they reference: those base rules write the signals that the
+  correlation rule reads, so they stay batch rules, with a warning.
+
+Measured on SigmaHQ rules: all 1049 `crowdstrike_fdr_event` rules fit, as do 54 of 57
+`aws_cloudtrail`, 20 of 21 `okta_system_log`, 14 of 15 `gcp_audit_log` and all `azure_signin`
+rules; no `windows_sysmon_process` rule does.
+
+A field-to-field match keeps its batch rendering. `|fieldref|endswith` (`endswith(lower(f1),
+lower(f2))`) fits a streaming rule; `|fieldref|startswith` and `|fieldref|contains` don't, because
+as `ILIKE` the other field's value would be a pattern, and a backslash in it (any Windows path)
+fails the rule at run time.
+
+### Documents
+
+Abbreviated `workspace` document:
+
+```yaml
+catalog_name: main
+schema_name: sec
+rule_name: certificate_exported_via_certutil_exe__crowdstrike_fdr_event
+description: ...
+schedule:
+  enabled: false
+streaming:
+  source:
+    table: main.sec.crowdstrike_events
+  predicate:
+    expression: lower(event_platform) = 'win' AND (...) AND (try_variant_get(event,
+      '$.ImageFileName', 'string') ILIKE '%\\\\certutil.exe' OR ...) AND (...)
+output:
+  summary: Certificate Exported Via Certutil.EXE on {coalesce(nullif(ComputerName, ''), aid)}
+  event_time_column: time
+  default_context: true
+```
+
+* `streaming.source.table` is the profile's table, qualified with `catalog_name` and
+  `schema_name` when it isn't a three-part name.
+* There is no `batch`, `timerange` or `deduplication`. `warehouse_id` isn't needed when every rule
+  is a streaming rule, and `extend_lookback` is ignored for streaming rules, with a warning.
+* In `content_pack` mode the rule body has `streaming.source.table: '{{table.events}}'` and no
+  `schedule`.
+
+### Summaries and context
+
+A streaming rule has no `SELECT` list: its summary and context read the source row. So
+`{sigma_entity}` and each `select` alias of the overrides are replaced by their expression, as in
+`{coalesce(nullif(ComputerName, ''), aid)}` above. `select` entries that the summary and context
+don't use are dropped, with a warning; `default_context: true` already includes the whole row. A
+`select` expression that contains `{` or `}` can't be inlined: the rule fails (`streaming`) or
+becomes a batch rule (`auto`).
+
+### Conversion report
+
+With `rule_type` set to `streaming` or `auto`, each result in `conversion_report.yaml` has
+`rule_type: streaming` or `rule_type: batch`, and a fallback also has `streaming_fallback` with the
+reason. The summary counts the converted results of each type in `streaming` and `batch`.
 
 ## Alert summaries
 
