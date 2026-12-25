@@ -1883,21 +1883,14 @@ class DatabricksBackend(TextQueryBackend):
                     collected.rule = rule
             self._record_errors(result, rule, first_error)
 
-    # Field-equals-field templates of streaming predicates (startswith/endswith/contains aren't allowed).
-    _STREAMING_FIELD_TEMPLATES: ClassVar[Dict[str, str]] = {
-        "field_equals_field_startswith_expression": "{field1} ILIKE concat({field2}, '%')",
-        "field_equals_field_endswith_expression": "{field1} ILIKE concat('%', {field2})",
-        "field_equals_field_contains_expression": "{field1} ILIKE concat('%', {field2}, '%')",
-    }
-
     def _set_streaming(self, on: bool) -> None:
-        """Switch the rendering of the current conversion to (or back from) streaming predicates."""
+        """Switch the rendering of the current conversion to (or back from) streaming predicates.
+
+        Field-to-field matches keep their batch rendering: as ``ILIKE concat(...)`` the other
+        field's value would be a LIKE pattern, and a backslash in it fails at run time. So the
+        ``endswith()`` form streams, and ``startswith()``/``contains()`` don't fit (batch in auto).
+        """
         self._streaming_now = on
-        for name, template in self._STREAMING_FIELD_TEMPLATES.items():
-            if on:
-                setattr(self, name, template)
-            else:
-                self.__dict__.pop(name, None)
 
     def _output_columns(self, aliases: Sequence[str]) -> Set[str]:
         """Lower-case output columns: top-level schema columns, select aliases and sigma_entity."""

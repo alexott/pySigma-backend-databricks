@@ -99,13 +99,25 @@ def test_streaming_keeps_eq_and_rlike():
     assert f"{CMD} rlike '(?isu)^a.*b$'" in pred
 
 
-def test_streaming_field_equals_field():
+def test_streaming_field_equals_field_endswith():
     detection = """  sel:
-    CommandLine|fieldref|contains: CommandLine
+    CommandLine|fieldref|endswith: CommandLine
   condition: sel"""
     pred = _predicate(_docs(_backend(rule_type="streaming"), _rule(detection))[0])
-    assert f"{CMD} ILIKE concat('%', " in pred
-    assert "contains(" not in pred
+    assert f"endswith(lower({CMD}), lower({CMD}))" in pred
+    assert "ILIKE" not in pred
+
+
+@pytest.mark.parametrize("modifier, function", [("contains", "contains"), ("startswith", "startswith")])
+def test_streaming_field_equals_field_not_streamable(modifier, function):
+    # The other field's value would be a LIKE pattern: a backslash in it fails at run time
+    # (INVALID_FORMAT.ESC_IN_THE_MIDDLE, checked on lw-field 2026-12-25), so these stay batch.
+    detection = f"""  sel:
+    CommandLine|fieldref|{modifier}: CommandLine
+  condition: sel"""
+    backend = _backend(rule_type="streaming", collect_errors=True)
+    assert _docs(backend, _rule(detection)) == []
+    assert f"{function}() is not allowed" in str(backend.errors[0][1])
 
 
 def test_batch_unchanged():

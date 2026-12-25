@@ -164,9 +164,10 @@ Measured on SigmaHQ rules: all 1049 `crowdstrike_fdr_event` rules fit, as do 54 
 `aws_cloudtrail`, 20 of 21 `okta_system_log`, 14 of 15 `gcp_audit_log` and all `azure_signin`
 rules; no `windows_sysmon_process` rule does.
 
-A field-to-field match (`|fieldref` with `startswith`, `endswith` or `contains`) is rendered as
-`f1 ILIKE concat('%', f2, '%')`. A `%` or `_` in the value of `f2` then acts as a wildcard, which
-the batch rendering doesn't do.
+A field-to-field match keeps its batch rendering. `|fieldref|endswith` (`endswith(lower(f1),
+lower(f2))`) fits a streaming rule; `|fieldref|startswith` and `|fieldref|contains` don't, because
+as `ILIKE` the other field's value would be a pattern, and a backslash in it (any Windows path)
+fails the rule at run time.
 
 ### Documents
 
