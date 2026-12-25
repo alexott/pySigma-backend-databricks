@@ -100,6 +100,7 @@ from .lakewatch_report import (
     rule_fields,
     write_report,
 )
+from .lakewatch_streaming import like_literal
 from .ocsf_fields import split_ocsf_path
 from .prune import PruneFailure, prune_condition, unmarked
 from .schema_catalog import ParserSchema, SchemaCatalog
@@ -389,6 +390,7 @@ class DatabricksBackend(TextQueryBackend):
                  output_dir: Optional[str] = None,
                  overrides: Optional[str] = None,
                  target: Optional[str] = None,
+                 rule_type: Optional[str] = None,
                  **kwargs):
         """Initialize Databricks backend with optional Lakewatch, raw-log, CIDR and OCSF options.
 
@@ -448,6 +450,10 @@ class DatabricksBackend(TextQueryBackend):
         # Lakewatch v2 rules are emitted disabled unless enabled=true: review before scheduling.
         self.enabled = bool(self._parse_bool_option("enabled", enabled))
         self.target = self._parse_target(target)
+        # batch (default), streaming or auto; see lakewatch_streaming and the Streaming rules docs.
+        self.rule_type = self._parse_rule_type(rule_type)
+        # True while the current profile result is rendered as a streaming predicate.
+        self._streaming_now = False
         self._target_given = target is not None
         # Whether enabled was passed at all (it is parsed to a plain bool above).
         self._enabled_given = enabled is not None and str(enabled).strip() != ""
@@ -497,6 +503,15 @@ class DatabricksBackend(TextQueryBackend):
         if normalized not in ("workspace", "content_pack"):
             raise SigmaConfigurationError(
                 f"invalid -O target value {value!r}: expected content_pack or workspace")
+        return normalized
+
+    @staticmethod
+    def _parse_rule_type(value: Optional[str]) -> str:
+        """Parse the ``rule_type`` option: ``batch`` (default), ``streaming`` or ``auto``."""
+        normalized = (value or "").strip().lower() or "batch"
+        if normalized not in ("batch", "streaming", "auto"):
+            raise SigmaConfigurationError(
+                f"invalid -O rule_type value {value!r}: expected batch, streaming or auto")
         return normalized
 
     @staticmethod
@@ -1062,6 +1077,11 @@ class DatabricksBackend(TextQueryBackend):
         return literal.lower() if literal.isascii() else f"lower({literal})"
 
     @staticmethod
+    def _like_match(field: str, value: SigmaString, prefix: bool, suffix: bool) -> str:
+        """Render a case-insensitive prefix/suffix/substring match for a streaming predicate (ILIKE)."""
+        return f"{field} ILIKE {like_literal(str(value), prefix, suffix)}"
+
+    @staticmethod
     def sql_quote_regex(pattern: str) -> str:
         """Escape a regex for embedding into a single-quoted Spark SQL string literal (without quotes)."""
         return pattern.replace("\\", "\\\\").replace("'", "\\'")
@@ -1109,6 +1129,8 @@ class DatabricksBackend(TextQueryBackend):
                 and sigma_value.endswith(SpecialChars.WILDCARD_MULTI)  # String ends with wildcard
                 and not sigma_value[:-1].contains_special()  # Remainder of string doesn't contain special characters
             ):
+                if self._streaming_now:
+                    return self._like_match(self.escape_and_quote_field(cond.field), sigma_value[:-1], False, True)
                 expr = self.startswith_expression  # If all conditions are fulfilled, use 'startswith' operator
                 # instead of equal token
                 value = self.lower_literal(sigma_value[:-1])
@@ -1119,6 +1141,8 @@ class DatabricksBackend(TextQueryBackend):
                 and sigma_value.startswith(SpecialChars.WILDCARD_MULTI)
                 and not sigma_value[1:].contains_special()
             ):
+                if self._streaming_now:
+                    return self._like_match(self.escape_and_quote_field(cond.field), sigma_value[1:], True, False)
                 expr = self.endswith_expression
                 value = self.lower_literal(sigma_value[1:])
             elif (  # contains: string starts and ends with wildcard
@@ -1127,6 +1151,8 @@ class DatabricksBackend(TextQueryBackend):
                 and sigma_value.endswith(SpecialChars.WILDCARD_MULTI)
                 and not sigma_value[1:-1].contains_special()
             ):
+                if self._streaming_now:
+                    return self._like_match(self.escape_and_quote_field(cond.field), sigma_value[1:-1], True, True)
                 expr = self.contains_expression
                 value = self.lower_literal(sigma_value[1:-1])
             elif (  # wildcard match expression: string contains wildcard
@@ -1173,18 +1199,24 @@ class DatabricksBackend(TextQueryBackend):
             and value.endswith(SpecialChars.WILDCARD_MULTI)
             and not value[1:-1].contains_special()):
             # *keyword* -> contains()
+            if self._streaming_now:
+                return self._like_match(field, value[1:-1], True, True)
             val_str = self.lower_literal(value[1:-1])
             return self.contains_expression.format(field=field, value=val_str)
         elif (self.startswith_expression is not None
               and value.endswith(SpecialChars.WILDCARD_MULTI)
               and not value[:-1].contains_special()):
             # keyword* -> startswith()
+            if self._streaming_now:
+                return self._like_match(field, value[:-1], False, True)
             val_str = self.lower_literal(value[:-1])
             return self.startswith_expression.format(field=field, value=val_str)
         elif (self.endswith_expression is not None
               and value.startswith(SpecialChars.WILDCARD_MULTI)
               and not value[1:].contains_special()):
             # *keyword -> endswith()
+            if self._streaming_now:
+                return self._like_match(field, value[1:], True, False)
             val_str = self.lower_literal(value[1:])
             return self.endswith_expression.format(field=field, value=val_str)
         elif (self.wildcard_match_expression is not None
@@ -1194,6 +1226,8 @@ class DatabricksBackend(TextQueryBackend):
             return self.wildcard_match_expression.format(field=field, value=val_str)
         else:
             # Plain keyword -> contains() (most common case)
+            if self._streaming_now:
+                return self._like_match(field, value, True, True)
             val_str = self.lower_literal(value)
             if self.contains_expression:
                 return self.contains_expression.format(field=field, value=val_str)
@@ -1444,6 +1478,10 @@ class DatabricksBackend(TextQueryBackend):
                 )
             return False
         if self.ocsf is True or self._ocsf_pipeline_selected():
+            if self.rule_type != "batch":
+                raise SigmaConfigurationError(
+                    f"-O rule_type={self.rule_type} needs Lakewatch parsed tables (-O parsers=...) and "
+                    "cannot be combined with OCSF mode")
             if self.target == "content_pack":
                 raise SigmaConfigurationError(
                     "-O target=content_pack needs Lakewatch parsed tables and cannot be combined "
@@ -1769,6 +1807,7 @@ class DatabricksBackend(TextQueryBackend):
         )
         rule_copy = copy.deepcopy(rule)
         self._current_rule = rule_copy
+        self._set_streaming(output_format == "lakewatch" and self.rule_type != "batch")
         first_error = len(self.errors)
         key, result = self._report.result(rule, f"{selected[0].profile}@{selected[0].version}")
         self._current_report_key = key
@@ -1796,6 +1835,7 @@ class DatabricksBackend(TextQueryBackend):
                 error.rule = rule
             raise
         finally:
+            self._set_streaming(False)
             self._current_report_key = None
             # Report collected errors against the rule that was passed in, not its copy.
             self.errors[first_error:] = [
@@ -1806,6 +1846,22 @@ class DatabricksBackend(TextQueryBackend):
                 if isinstance(collected, LakewatchConversionError) and collected.rule is rule_copy:
                     collected.rule = rule
             self._record_errors(result, rule, first_error)
+
+    # Field-equals-field templates of streaming predicates (startswith/endswith/contains aren't allowed).
+    _STREAMING_FIELD_TEMPLATES: ClassVar[Dict[str, str]] = {
+        "field_equals_field_startswith_expression": "{field1} ILIKE concat({field2}, '%')",
+        "field_equals_field_endswith_expression": "{field1} ILIKE concat('%', {field2})",
+        "field_equals_field_contains_expression": "{field1} ILIKE concat('%', {field2}, '%')",
+    }
+
+    def _set_streaming(self, on: bool) -> None:
+        """Switch the rendering of the current conversion to (or back from) streaming predicates."""
+        self._streaming_now = on
+        for name, template in self._STREAMING_FIELD_TEMPLATES.items():
+            if on:
+                setattr(self, name, template)
+            else:
+                self.__dict__.pop(name, None)
 
     def _output_columns(self, aliases: Sequence[str]) -> Set[str]:
         """Lower-case output columns: top-level schema columns, select aliases and sigma_entity."""
