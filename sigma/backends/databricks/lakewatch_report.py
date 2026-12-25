@@ -21,6 +21,10 @@ class LakewatchPrunedWarning(UserWarning):
     """Unsupported fields were dropped from the rule, so the converted rule is narrower than written."""
 
 
+class LakewatchStreamingWarning(UserWarning):
+    """A rule didn't fit a streaming rule (``-O rule_type=auto``) and was emitted as a batch rule."""
+
+
 def _collect_fields(detection: Any, found: List[str]) -> None:
     if isinstance(detection, SigmaDetection):
         for item in detection.detection_items:
@@ -232,8 +236,12 @@ class ConversionReport:
                 f"{ls['product'] or '-'}/{ls['category'] or '-'}/{ls['service'] or '-'}")
             bucket = by_logsource.setdefault(key, {"converted": 0, "failed": 0, "skipped": 0})
             bucket[record["status"]] += 1
-        summary: Dict[str, Any] = {"rules": len(self._rules), **totals, "pruned": pruned,
-                                   "by_logsource": dict(sorted(by_logsource.items()))}
+        summary: Dict[str, Any] = {"rules": len(self._rules), **totals, "pruned": pruned}
+        typed = [r for record in self._rules for r in record["results"] if "rule_type" in r]
+        if typed:  # -O rule_type=streaming|auto: converted results per rule type
+            for kind in ("streaming", "batch"):
+                summary[kind] = sum(1 for r in typed if r["rule_type"] == kind and r["status"] == "converted")
+        summary["by_logsource"] = dict(sorted(by_logsource.items()))
         return {"summary": summary, "rules": self._rules}
 
 

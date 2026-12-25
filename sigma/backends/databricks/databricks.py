@@ -95,6 +95,7 @@ from .lakewatch_report import (
     ConversionReport,
     LakewatchApproximateWarning,
     LakewatchPrunedWarning,
+    LakewatchStreamingWarning,
     describe_fields,
     discovery_summary,
     pruned_line,
@@ -1829,7 +1830,28 @@ class DatabricksBackend(TextQueryBackend):
             with self._recording_warnings(result):
                 if feeds_correlation:
                     self._warn("feeds a correlation rule, emitted as a batch rule")
-                converted = super().convert_rule(rule_copy, *args, **kwargs)
+                try:
+                    converted = super().convert_rule(rule_copy, *args, **kwargs)
+                except StreamingMismatchError as mismatch:
+                    # auto: the rule doesn't fit a streaming rule; convert a fresh copy as batch.
+                    first_pass = list(result["warnings"])
+                    del self.errors[first_error:]
+                    self._set_streaming(False)
+                    rule_copy = copy.deepcopy(rule)
+                    self._current_rule = rule_copy
+                    self._current_pruned = []
+                    self._condition_depth = 0
+                    self._atoms = {}
+                    self._raw_warned = False
+                    result["streaming_fallback"] = mismatch.reason
+                    self._warn(f"not a streaming rule ({mismatch.reason}); emitted as a batch rule",
+                               LakewatchStreamingWarning)
+                    converted = super().convert_rule(rule_copy, *args, **kwargs)
+                    # The second pass repeats the first pass's warnings (unless the filters hide them).
+                    result["warnings"] = first_pass + [w for w in result["warnings"][len(first_pass):]
+                                                       if w not in first_pass]
+                if output_format == "lakewatch" and self.rule_type != "batch":
+                    result["rule_type"] = "streaming" if self._streaming_now else "batch"
                 if output_format == "lakewatch" and not rule_copy._output and len(self.errors) == first_error:
                     if self.target == "content_pack":
                         self._report.mark_skipped(key, "referenced by a correlation rule (content_pack)")
@@ -2277,11 +2299,11 @@ class DatabricksBackend(TextQueryBackend):
                 self._check_placeholders(value, columns, "context value")
         streaming = self._streaming_now and self._current_profile is not None
         if streaming:
-            summary, context = self._streaming_output(summary, context, select)
             sql = query.strip()
             reason = check_predicate(sql)
             if reason is not None:
                 self._not_streaming(reason)
+            summary, context = self._streaming_output(summary, context, select)
         else:
             sql = "" if not query.strip() else (
                 f"SELECT {select_list}\nFROM {table}\n"
@@ -2342,14 +2364,14 @@ class DatabricksBackend(TextQueryBackend):
         exprs.update((alias.lower(), self._resolve_output_expr(value)) for alias, value in select.items())
         templates = [summary, *(context or {}).values()]
         used = {name.lower() for template in templates for name in placeholders(template)}
-        unused = [alias for alias in select if alias.lower() not in used]
-        if unused:
-            self._warn(f"select entries not used by the summary or context are dropped for streaming "
-                       f"rules: {', '.join(unused)}")
         inlined = {name: expr for name, expr in exprs.items() if name in used}
         for name, expr in inlined.items():
             if "{" in expr or "}" in expr:
                 self._not_streaming(f"the expression of {{{name}}} contains a brace and can't be inlined")
+        unused = [alias for alias in select if alias.lower() not in used]
+        if unused:
+            self._warn(f"select entries not used by the summary or context are dropped for streaming "
+                       f"rules: {', '.join(unused)}")
         summary = inline_placeholders(summary, inlined)
         if context is not None:
             context = {key: inline_placeholders(value, inlined) for key, value in context.items()}
