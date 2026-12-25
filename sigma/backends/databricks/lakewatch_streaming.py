@@ -69,8 +69,9 @@ def _non_predicate_root(code: str) -> bool:
     if re.fullmatch(r"[A-Za-z_][\w.:]*|''|\d+", expr):
         return True
     match = re.match(r"([A-Za-z_]\w*)\s*\(", expr)
-    return (bool(match) and match.group(1).lower() not in _KEYWORDS
-            and _matching_paren(expr, match.end() - 1) == len(expr) - 1)
+    if match is None or match.group(1).lower() in _KEYWORDS:
+        return False
+    return _matching_paren(expr, match.end() - 1) == len(expr) - 1
 
 
 def _path_outside_cast(code: str) -> bool:
@@ -79,7 +80,7 @@ def _path_outside_cast(code: str) -> bool:
     for i, ch in enumerate(code):
         if ch == "(":
             name = re.search(r"([A-Za-z_]\w*)\s*$", code[:i])
-            frames.append(bool(name) and name.group(1).lower() in _CASTS)
+            frames.append(name is not None and name.group(1).lower() in _CASTS)
         elif ch == ")":
             if frames:
                 frames.pop()
