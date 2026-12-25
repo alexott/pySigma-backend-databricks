@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **Lakewatch streaming rules** (GitHub issue #142). `-O rule_type=streaming` emits
+  [streaming rules](https://docs.databricks.com/aws/en/lakewatch/detections/streaming-detection-rules)
+  (`streaming: {source, predicate}`), which check each new row as it arrives, and fails the rules
+  whose condition doesn't fit the streaming predicate allowlist. `-O rule_type=auto` emits a
+  streaming rule where it fits and a batch rule otherwise, with a `LakewatchStreamingWarning`.
+  `startswith`/`endswith`/`contains` render as `ILIKE` in streaming predicates; summaries inline
+  the entity and `select` expressions; correlation rules and their base rules stay batch rules.
+  Streaming rules need no `warehouse_id`. The conversion report has `rule_type` and
+  `streaming_fallback` per result. `lakewatch-rule-deploy` deploys streaming rules: no warehouse,
+  `--catalog`/`--schema` retarget `streaming.source.table`, and a change of rule type is a conflict.
+
 ### Changed
 
 - **pySigma 2.x.** The backend now requires `pysigma>=2.4.0,<3.0.0` (was `<2.0.0`), and
