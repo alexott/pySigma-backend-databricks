@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
 ### Added
 
 - **Lakewatch streaming rules** (GitHub issue #142). `-O rule_type=streaming` emits
