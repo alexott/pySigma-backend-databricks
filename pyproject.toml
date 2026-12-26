@@ -11,7 +11,7 @@ authors = [
 ]
 keywords = ["cybersecurity", "apache spark", "spark", "sigma", "databricks", "lakewatch"]
 dependencies = [
-    "inflection>=0.5.1,<0.6.0",
+    "inflection>=0.5.1,<0.7.0",
     "pysigma>=2.4.0,<3.0.0",
 ]
 
