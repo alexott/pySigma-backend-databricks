@@ -397,7 +397,8 @@ def _resolve_before(
 def _is_scalar(part: FieldPath) -> bool:
     """Whether a path is a scalar (also a named entry, but not ``[*]``) usable as a join part."""
     return (
-        not part.join and not part.first and part.before is None and part.entry != "*" and not part.arrays and not part.variant_arrays
+        not part.join and not part.first and part.before is None and part.entry != "*"
+        and not part.arrays and not part.variant_arrays
         and not part.whole_variant
         and (part.entry is not None or part.json_path or part.leaf_type not in ("STRUCT", "ARRAY"))
         and part.json_type not in ("STRUCT", "ARRAY", "VARIANT")

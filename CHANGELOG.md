@@ -25,7 +25,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- **Line breaks in descriptions.** pySigma 2.4 removes all control characters from rule metadata,
+- **Line breaks in descriptions.** pySigma 2.1 and later remove all control characters from rule metadata,
   so the lines of a description ran together ("the\nIntel" became "theIntel"). For a rule loaded
   from a file, the backend reads the description again from the file and keeps its tabs and line
   breaks.
