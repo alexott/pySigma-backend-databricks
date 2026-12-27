@@ -23,7 +23,7 @@ Rules are batch rules unless `-O rule_type` asks for streaming rules (see
 * Rules are emitted with `schedule.enabled: false` (see the `enabled` option).
 * `output.event_time_column` is `time`.
 * `description` is cut to 4096 characters and `objective` to 65536. Cut values end with `...`.
-* pySigma 2.4 and later removes all control characters from the metadata, line breaks too, so the
+* pySigma 2.1 and later remove all control characters from the metadata, line breaks too, so the
   lines of a description run together. For a rule loaded from a file, the backend reads the
   description from the file again and keeps its tabs and line breaks, if it is otherwise the same
   text. Rules converted from a string keep pySigma's value.

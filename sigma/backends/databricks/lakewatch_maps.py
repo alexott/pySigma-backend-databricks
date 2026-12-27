@@ -191,9 +191,9 @@ V2_FIDELITY_MAP: Dict[str, str] = {
 _ELLIPSIS = "..."
 
 
-# pySigma 2.4 removes these from rule metadata, line breaks too, so the lines of a description run
+# pySigma 2.1 and later remove these from rule metadata, line breaks too, so the lines of a description run
 # together ("the\nIntel" becomes "theIntel"). original_text() reads the text again from the rule
-# file and removes the same characters except tabs and line breaks.
+# file and removes the same characters except tabs and line breaks. See SigmaHQ/pySigma#728.
 _METADATA_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _METADATA_CONTROL_KEEP_LINES = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 
@@ -207,7 +207,7 @@ def _rule_file_docs(path: str) -> Tuple[dict, ...]:
 def original_text(rule, key: str) -> Optional[str]:
     """Return metadata ``key`` of ``rule`` with its line breaks, as written in the rule file.
 
-    pySigma 2.4 and later removes all control characters, line breaks too. When the rule came from
+    pySigma 2.1 and later remove all control characters, line breaks too. When the rule came from
     a file and the file's text, with the same characters removed, equals the rule's value, the
     file's text is returned with only tabs and line breaks kept. Otherwise (no file, the file
     changed, a pipeline changed the value) the rule's own value is returned.
