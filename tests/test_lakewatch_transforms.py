@@ -545,3 +545,26 @@ def test_join_validation_non_scalar_at_load(tmp_path):
     # The backend runs this validation before converting any rule.
     with pytest.raises(ProfileError, match="join parts must be scalar fields"):
         _join_sql(tmp_path, "u: 'x'", join="{parts: [httpMessage, httpMessage.query], sep: '?'}")
+
+
+# --- before -------------------------------------------------------------------------------------
+
+
+def test_before_targets_and_value():
+    from sigma.backends.databricks.field_paths import before_field_name, split_before_field_name
+
+    targets, value = one({"before": {"sep": "?"}}, "/a.php", targets=("uri",))
+    assert targets == (before_field_name("?", "uri"),)
+    assert split_before_field_name(targets[0]) == ("?", "uri")
+    assert str(value) == "/a.php"
+
+
+def test_before_keeps_regex():
+    targets, value = one({"before": {"sep": "?"}}, SigmaRegularExpression("^/x$"), targets=("uri",))
+    assert isinstance(value, SigmaRegularExpression) and value.regexp == "^/x$"
+
+
+@pytest.mark.parametrize("params", [None, {}, {"sep": ""}, {"sep": 3}, {"sep": "?", "other": 1}])
+def test_before_validation(params):
+    with pytest.raises(ValueError):
+        parse_transform({"before": params}, {})

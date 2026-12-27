@@ -147,8 +147,9 @@ haven't been checked against live data.
 - **Zeek HTTP.** `zeek_http` serves both `proxy` and `webserver`, because Zeek sees the request on the wire.
   `c-uri`, `cs-uri` and `cs-uri-query` map to `uri` (path and query, no scheme or host), so every modifier keeps its
   meaning, and a value that starts with `http://` or `https://` fails the rule (it can never match).
-  `c-uri-stem`/`cs-uri-stem` also map to `uri`: `startswith` is exact, `contains` can also match in the query string,
-  and plain equality, `endswith` and `re` fail the rule. `c-uri-query`, `c-uri-extension`, `cs-cookie` and
+  `c-uri-stem`/`cs-uri-stem` map to the path part of `uri`, the text before the first `?` (the `before` transform,
+  `substring_index(uri, '?', 1)`), so every modifier, also equality, `endswith` and `re`, compares with the path
+  only. `c-uri-query`, `c-uri-extension`, `cs-cookie` and
   `cs-headers` are unsupported (Zeek http.log has no such columns) and are pruned where that only narrows the rule.
   `cs-host` maps to the Host header, which keeps a `:port` when the client sent one.
 - **Zeek DNS.** `zeek_dns` maps `QueryName` (`dns_query`) and `query`/`record_type` (`dns`). Zeek has no process,

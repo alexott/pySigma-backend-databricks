@@ -166,15 +166,31 @@ def test_zeek_http_uri_contains_scheme_converts():
     assert "'http://a/'" in _convert(ZH, _ls(category="proxy"), _sel("c-uri|contains", "http://a/"))
 
 
-def test_zeek_http_uri_stem_startswith_converts():
-    assert "startswith(lower(uri), '/admin')" in _convert(
-        ZH, _ls(category="webserver"), _sel("cs-uri-stem|startswith", "/admin")
-    )
+# cs-uri-stem is the path: the part of uri before the first '?', for every modifier.
+@pytest.mark.parametrize("field", ["cs-uri-stem", "c-uri-stem"])
+@pytest.mark.parametrize("modifier,value,expected", [
+    ("", "/a.php", "lower(substring_index(uri, '?', 1)) = '/a.php'"),
+    ("|endswith", ".php", "endswith(lower(substring_index(uri, '?', 1)), '.php')"),
+    ("|startswith", "/admin", "startswith(lower(substring_index(uri, '?', 1)), '/admin')"),
+    ("|contains", "zz", "contains(lower(substring_index(uri, '?', 1)), 'zz')"),
+    ("|re", "^/x/[0-9]+$", "substring_index(uri, '?', 1) rlike '^/x/[0-9]+$'"),
+])
+def test_zeek_http_uri_stem_is_the_path(field, modifier, value, expected):
+    assert expected in _convert(ZH, _ls(category="webserver"), _sel(f"{field}{modifier}", value))
 
 
-@pytest.mark.parametrize("modifier", ["", "|endswith", "|re"])
-def test_zeek_http_uri_stem_rejects(modifier):
-    assert "not supported" in _convert_error(ZH, _ls(category="webserver"), _sel(f"cs-uri-stem{modifier}", "/a"))
+def test_zeek_http_uri_stem_with_scheme_fails():
+    assert "without the scheme" in _convert_error(ZH, _ls(category="webserver"), _sel("cs-uri-stem", "http://a/x"))
+
+
+def test_zeek_http_uri_stem_field_reference_fails():
+    detection = "    sel:\n        cs-uri-stem|fieldref: cs-uri-query\n    condition: sel"
+    assert "field reference" in _convert_error(ZH, _ls(category="webserver"), detection)
+
+
+def test_zeek_http_uri_keeps_the_query():
+    sql = _convert(ZH, _ls(category="webserver"), _sel("cs-uri|endswith", "&t=v10"))
+    assert "endswith(lower(uri), '&t=v10')" in sql and "substring_index" not in sql
 
 
 def test_zeek_http_headers_pruned():

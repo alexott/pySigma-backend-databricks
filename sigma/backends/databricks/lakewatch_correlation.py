@@ -25,6 +25,9 @@ RULE_NAMES_MARKER = "__SIGMA_CORRELATION_RULE_NAMES__"
 SIGMA_RULE_MARKER = "__SIGMA_CORRELATION_RULE_LABELS__"
 # Suppression end of signal-only base rules (generate: false): they write signals but never alert.
 SUPPRESS_UNTIL = "9999-12-31T23:59:59Z"
+# Deduplication window of correlation rules and their base rules: Lakewatch sizes it to cover
+# the rows that overlapping runs both read.
+DEDUP_AUTOMATIC = "automatic"
 # Columns (and the window name) the correlation SQL adds itself; a group-by or value key with one
 # of these names would give duplicate columns (Spark compares column names case-insensitively).
 RESERVED_COLUMNS = frozenset({
