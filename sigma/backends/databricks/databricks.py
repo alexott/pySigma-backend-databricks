@@ -55,6 +55,7 @@ from sigma.types import (
 from .field_paths import FieldPath, UnknownFieldError, resolve_schema_path, split_join_field_name
 from .json_text import json_escape_string, looks_like_json
 from .lakewatch_correlation import (
+    DEDUP_AUTOMATIC,
     RULE_NAMES_MARKER,
     SIGMA_RULE_MARKER,
     SUPPRESS_UNTIL,
@@ -67,8 +68,6 @@ from .lakewatch_correlation import (
     correlation_keys,
     correlation_lookback,
     correlation_summary,
-    duration_seconds,
-    format_duration,
     spec_from_rule,
     sql_string_literal,
 )
@@ -82,6 +81,7 @@ from .lakewatch_maps import (
     build_mitre_mapping,
     build_v2_annotations,
     build_v2_runbook,
+    original_text,
     resolve_ocsf_table,
     to_v2_fidelity,
     to_v2_references,
@@ -822,6 +822,10 @@ class DatabricksBackend(TextQueryBackend):
             return [], self._named_entry(path)
         if path.first:
             return [], self._first_set(path)
+        if path.before is not None:
+            # The part before the first separator; substring_index returns the whole value without one.
+            return [], (f"substring_index({self._join_part(path.before)}, "
+                        f"'{self.sql_quote_regex(path.before_sep)}', 1)")
         if path.join:
             # Scalar parts (no arrays), each extracted as a string; an empty part is skipped.
             parts = ", ".join(f"nullif({self._join_part(part)}, '')" for part in path.join)
@@ -2068,7 +2072,8 @@ class DatabricksBackend(TextQueryBackend):
         """Field references may use plain columns, STRUCT members, VARIANT keys and named entries."""
         assert self._current_profile is not None
         ref_path = self._resolve_parsed_field(ref.field)
-        if path.join or ref_path.join or path.first or ref_path.first:
+        if (path.join or ref_path.join or path.first or ref_path.first
+                or path.before is not None or ref_path.before is not None):
             raise self._parsed_error(
                 "field references to joined fields are not supported "
                 f"(profile {self._current_profile[0].profile})"
@@ -2319,8 +2324,9 @@ class DatabricksBackend(TextQueryBackend):
                       and bool(getattr(rule, "_backreferences", None)))
         if correlated:
             # Overlapping runs must not write the same signal twice (it would inflate the counts).
+            # automatic covers the rows that two runs both read; a window of one run is too short.
             doc["deduplication"] = "DEDUPLICATION_ENABLED"
-            doc["deduplication_time_window"] = self._run_window(self.extend_lookback)
+            doc["deduplication_time_window"] = DEDUP_AUTOMATIC
         if correlated and not rule._output:
             # generate: false: the rule writes signals for its correlations but opens no alerts.
             doc["suppress_until_time"] = SUPPRESS_UNTIL
@@ -2373,7 +2379,7 @@ class DatabricksBackend(TextQueryBackend):
     def _lakewatch_metadata(self, rule: Any, rule_name_suffix: str, profile_ref: Optional[str],
                             converter_version: bool = True, pruned_fields: Sequence[str] = ()) -> Dict[str, Any]:
         """Start a rule body: name, description, severity, fidelity, references, runbook, annotations, schedule."""
-        description = rule.description or rule.title
+        description = original_text(rule, "description") or rule.title
         doc: Dict[str, Any] = {
             "rule_name": to_v2_rule_name(rule.title, rule_name_suffix),
             "description": truncate(description, V2_DESCRIPTION_MAX_LEN),
@@ -2395,10 +2401,6 @@ class DatabricksBackend(TextQueryBackend):
         # schedule.compute_group was removed from the v2 API (rules run on dedicated compute).
         doc["schedule"] = {"at_least_every": self.schedule}
         return doc
-
-    def _run_window(self, extend_lookback: Optional[str]) -> str:
-        """Time covered by one run: the schedule interval plus the lookback extension."""
-        return format_duration(duration_seconds(self.schedule) + duration_seconds(extend_lookback or "0s"))
 
     def _correlation_body(self, rule: SigmaCorrelationRule, spec: CorrelationSpec
                           ) -> Tuple[str, str, Dict[str, Any]]:
@@ -2448,7 +2450,7 @@ class DatabricksBackend(TextQueryBackend):
         doc["batch"] = {"sql": {"query": sql}}
         # A window already reported must not be reported again by an overlapping run.
         doc["deduplication"] = "DEDUPLICATION_ENABLED"
-        doc["deduplication_time_window"] = self._run_window(lookback)
+        doc["deduplication_time_window"] = DEDUP_AUTOMATIC
         if getattr(rule, "_backreferences", None) and not rule._output:
             # generate: false: the correlation writes signals for its parents but opens no alerts.
             doc["suppress_until_time"] = SUPPRESS_UNTIL

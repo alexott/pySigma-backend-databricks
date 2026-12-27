@@ -34,7 +34,7 @@ from sigma.types import (
     SpecialChars,
 )
 
-from sigma.backends.databricks.field_paths import first_set_field_name, join_field_name
+from sigma.backends.databricks.field_paths import before_field_name, first_set_field_name, join_field_name
 
 
 class TransformFailure(ValueError):  # noqa: N818
@@ -592,6 +592,39 @@ class JoinTransform(Transform):
         return [((join_field_name(self.sep, list(self.parts)),), value)]
 
 
+class BeforeTransform(Transform):
+    """Match values against the part of each target before the first ``sep``.
+
+    For a column that holds more than the Sigma field, such as a URI with its query string for a
+    path field: ``before: {sep: '?'}`` compares with the path only, so equality, endswith and
+    regular expressions keep their meaning. A value without the separator is compared whole.
+    """
+
+    kind = "before"
+
+    def __init__(self, sep: str):
+        """Store the validated parameters."""
+        self.sep = sep
+
+    @classmethod
+    def from_params(cls, params: Any) -> "BeforeTransform":
+        """Build the transform from validated profile parameters."""
+        params = _require_params(cls.kind, params)
+        _require_keys(cls.kind, params, ["sep"])
+        sep = params["sep"]
+        if not isinstance(sep, str) or not sep:
+            raise ValueError(f"transform {cls.kind}: sep must be a non-empty string")
+        return cls(sep)
+
+    def apply(self, value, targets, *, field, all_values):
+        """Apply the transform to one value."""
+        if not targets:
+            raise TransformFailure("before needs a target field")
+        if not isinstance(value, SigmaRegularExpression):
+            value = _string(value)
+        return [(tuple(before_field_name(self.sep, t) for t in targets), value)]
+
+
 class FirstSetTransform(Transform):
     """Match the first of several fields (or domain/user joins) that is set."""
 
@@ -792,6 +825,7 @@ KINDS: Dict[str, Type[Transform]] = {
         HashesTransform,
         DomainUserTransform,
         JoinTransform,
+        BeforeTransform,
         FirstSetTransform,
         ToHexTransform,
         RegexReplaceTransform,

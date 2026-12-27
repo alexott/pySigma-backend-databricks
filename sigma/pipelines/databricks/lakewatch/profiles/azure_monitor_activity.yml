@@ -4,6 +4,8 @@
 #
 # Alias notes:
 # - category is the real activity category (Administrative, Security, ...), unlike azure_audit.
+# - identity.* and properties.* read keys of the identity and properties VARIANT columns, for
+#   example identity.claims.idtyp (app or user) and identity.authorization.action.
 profile: azure_monitor_activity
 version: 1
 parser: azure_monitor_activity
@@ -32,6 +34,7 @@ fields:
   Category: category
   ResultType: resultType
   CallerIpAddress: callerIpAddress
+  identity.*: identity.*
   properties.*: properties.*
 logsources:
   - match:

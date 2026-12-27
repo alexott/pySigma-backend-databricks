@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **`before` value transform**: matches the part of a column before the first separator,
+  rendered as `substring_index(<column>, sep, 1)`. See
+  [Writing profiles](docs/writing-profiles.md#value-transforms).
+- **`azure_monitor_activity`: `identity.*`** reads keys of the `identity` VARIANT column, for
+  example `identity.claims.idtyp`, which Sigma rules use to tell application identities from users.
+
+### Changed
+
+- **Zeek HTTP: `c-uri-stem` and `cs-uri-stem` are the path**, the part of `uri` before the first
+  `?`. Equality, `endswith` and `re` now convert (they failed before), and `contains` no longer
+  matches in the query string.
+- **Correlation dedup windows.** Correlation rules and their base rules get
+  `deduplication_time_window: automatic` instead of their run window (`schedule` plus
+  `extend_lookback`), which was shorter than the rows that overlapping runs both read: those rows
+  came back as new signals.
+
+### Fixed
+
+- **Line breaks in descriptions.** pySigma 2.4 removes all control characters from rule metadata,
+  so the lines of a description ran together ("the\nIntel" became "theIntel"). For a rule loaded
+  from a file, the backend reads the description again from the file and keeps its tabs and line
+  breaks.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

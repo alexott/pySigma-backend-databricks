@@ -309,3 +309,9 @@ def test_pim_has_no_profile():
     report = DatabricksBackend().discover_parsers(SigmaCollection([rule]))
     (entry,) = report["rules"]
     assert entry["note"] == "no profile matches the logsource"
+
+
+def test_activity_identity_claims():
+    # Sigma rules tell application and user identities apart by the idtyp claim.
+    sql = _sql(ACTIVITY, "activitylogs", _sel("identity.claims.idtyp", "app"))
+    assert "lower(try_variant_get(identity, '$.claims.idtyp', 'string')) = 'app'" in sql

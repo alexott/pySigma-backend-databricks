@@ -65,7 +65,7 @@ def test_base_rule_signal_only():
     base = _base(backend(), BASE + CORR)
     assert base["suppress_until_time"] == "9999-12-31T23:59:59Z"
     assert base["deduplication"] == "DEDUPLICATION_ENABLED"
-    assert base["deduplication_time_window"] == "1d"
+    assert base["deduplication_time_window"] == "automatic"
     ctx = base["output"]["context"]
     assert ctx["userIdentity_arn"] == "{sigma_corr_userIdentity_arn}"
     assert ctx["eventName"] == "{sigma_corr_eventName}"
@@ -74,9 +74,10 @@ def test_base_rule_signal_only():
     assert "AS `sigma_corr_userIdentity_arn`" in sql and "AS `sigma_corr_eventName`" in sql
 
 
-def test_base_rule_dedup_window_follows_run_window():
+def test_base_rule_dedup_window_is_automatic_for_any_run_window():
+    # One run window (1h + 30m) is too short: rows that two runs both read would come back.
     base = _base(backend(schedule="1h", extend_lookback="30m"), BASE + CORR)
-    assert base["deduplication_time_window"] == "90m"
+    assert base["deduplication_time_window"] == "automatic"
 
 
 def test_base_rule_generate_true_not_suppressed():
@@ -251,7 +252,7 @@ def test_correlation_document():
     assert corr["output"]["default_context"] is False
     assert corr["timerange"]["extend_lookback"] == "1450m"
     assert corr["deduplication"] == "DEDUPLICATION_ENABLED"
-    assert corr["deduplication_time_window"] == "2890m"
+    assert corr["deduplication_time_window"] == "automatic"
     assert "suppress_until_time" not in corr
     assert corr["severity"] and corr["catalog_name"] == "c"
     assert corr["annotations"]["sigma_id"] == "5f1b9c8e-2222-4a2b-8c3d-000000000002"
@@ -311,7 +312,7 @@ def test_event_count_document():
     assert "WHERE event_count >= 15\nGROUP BY `userIdentity_arn`\nHAVING count(*) > 0" in sql
     assert "value_count" not in doc["output"]["context"]
     assert doc["timerange"]["extend_lookback"] == "2h"
-    assert doc["deduplication_time_window"] == "3h"
+    assert doc["deduplication_time_window"] == "automatic"
 
 
 CT_SCHEMA = {"parsers": {"fx_ct": {"uuid": "u-fx", "version": 1, "paths": {

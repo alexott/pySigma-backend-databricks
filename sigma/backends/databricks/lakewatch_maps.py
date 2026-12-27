@@ -1,10 +1,12 @@
 """Lookup tables and OCSF table resolution for the Lakewatch output format."""
+import functools
 import json
 import os
 import re
 from importlib.metadata import PackageNotFoundError, version
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import yaml
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 
 # OCSF class_uid -> Lakewatch gold-table name.
@@ -187,6 +189,43 @@ V2_FIDELITY_MAP: Dict[str, str] = {
 }
 
 _ELLIPSIS = "..."
+
+
+# pySigma 2.4 removes these from rule metadata, line breaks too, so the lines of a description run
+# together ("the\nIntel" becomes "theIntel"). original_text() reads the text again from the rule
+# file and removes the same characters except tabs and line breaks.
+_METADATA_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_METADATA_CONTROL_KEEP_LINES = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+@functools.lru_cache(maxsize=64)
+def _rule_file_docs(path: str) -> Tuple[dict, ...]:
+    with open(path, encoding="utf-8") as f:
+        return tuple(d for d in yaml.safe_load_all(f) if isinstance(d, dict))
+
+
+def original_text(rule, key: str) -> Optional[str]:
+    """Return metadata ``key`` of ``rule`` with its line breaks, as written in the rule file.
+
+    pySigma 2.4 and later removes all control characters, line breaks too. When the rule came from
+    a file and the file's text, with the same characters removed, equals the rule's value, the
+    file's text is returned with only tabs and line breaks kept. Otherwise (no file, the file
+    changed, a pipeline changed the value) the rule's own value is returned.
+    """
+    value = getattr(rule, key, None)
+    path = getattr(getattr(rule, "source", None), "path", None)
+    if not isinstance(value, str) or path is None:
+        return value
+    try:
+        docs = _rule_file_docs(str(path))
+    except (OSError, yaml.YAMLError):
+        return value
+    for doc in docs:
+        same = (str(doc.get("id")) == str(rule.id)) if rule.id is not None else doc.get("title") == rule.title
+        raw = doc.get(key)
+        if same and isinstance(raw, str) and _METADATA_CONTROL.sub("", raw) == value:
+            return _METADATA_CONTROL_KEEP_LINES.sub("", raw)
+    return value
 
 
 def truncate(text: str, limit: int) -> str:

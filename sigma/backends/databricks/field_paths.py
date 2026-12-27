@@ -41,7 +41,9 @@ class FieldPath:
 
     ``allowed`` is the declared set of values of a column, STRUCT or declared VARIANT leaf.
     ``join`` holds the two resolved parts of a join field (see ``join_field_name``), which
-    renders as the parts concatenated with ``join_sep``.
+    renders as the parts concatenated with ``join_sep``. ``before`` holds the resolved scalar of a
+    before field (see ``before_field_name``), which renders as the part of it before the first
+    ``before_sep`` (all of it when there is none).
 
     ``variant_arrays`` holds the schema-declared arrays crossed *inside* a VARIANT, outermost
     first, each as ``(json_path, element_type)``: the keys from the level's container to the
@@ -69,6 +71,8 @@ class FieldPath:
     variant_arrays: Tuple[Tuple[Tuple[str, ...], str], ...] = ()
     entry_spec: Optional[EntrySpec] = None
     entry_keys: Tuple[str, ...] = ()
+    before: Optional["FieldPath"] = None
+    before_sep: str = ""
 
     @property
     def whole_variant(self) -> bool:
@@ -101,6 +105,29 @@ def split_join_field_name(name: str) -> Optional[Tuple[str, List[str]]]:
     ):
         return None
     return decoded[0], decoded[1:]
+
+
+BEFORE_PREFIX = "__lakewatch_before__"
+
+
+def before_field_name(sep: str, part: str) -> str:
+    """Return the synthetic field name for the part of ``part`` before the first ``sep``."""
+    return BEFORE_PREFIX + json.dumps([sep, part])
+
+
+def split_before_field_name(name: str) -> Optional[Tuple[str, str]]:
+    """Return ``(sep, part)`` of a name built by ``before_field_name``, or None if it isn't one."""
+    if not name.startswith(BEFORE_PREFIX):
+        return None
+    try:
+        decoded = json.loads(name[len(BEFORE_PREFIX):])
+    except ValueError:
+        return None
+    if not isinstance(decoded, list) or len(decoded) != 2:
+        return None
+    if not all(isinstance(x, str) and x for x in decoded):
+        return None
+    return decoded[0], decoded[1]
 
 
 FIRST_PREFIX = "__lakewatch_first__"
@@ -353,10 +380,24 @@ def _resolve_join(
     return FieldPath((), (), (), None, "STRING", join=tuple(parts), join_sep=sep)
 
 
+def _resolve_before(
+    schema: ParserSchema, path: str, allow_undeclared: bool, entries: Optional[Mapping[str, EntrySpec]] = None
+) -> FieldPath:
+    """Resolve a name built by ``before_field_name`` into a FieldPath over one scalar field."""
+    split = split_before_field_name(path)
+    if split is None:
+        raise UnknownFieldError(path, schema.name, "a before field needs a separator and a field")
+    sep, name = split
+    part = resolve_schema_path(schema, name, allow_undeclared, entries)
+    if not _is_scalar(part):
+        raise UnknownFieldError(path, schema.name, f"a before field must be a scalar field ('{name}' is not)")
+    return FieldPath((), (), (), None, "STRING", before=part, before_sep=sep)
+
+
 def _is_scalar(part: FieldPath) -> bool:
     """Whether a path is a scalar (also a named entry, but not ``[*]``) usable as a join part."""
     return (
-        not part.join and not part.first and part.entry != "*" and not part.arrays and not part.variant_arrays
+        not part.join and not part.first and part.before is None and part.entry != "*" and not part.arrays and not part.variant_arrays
         and not part.whole_variant
         and (part.entry is not None or part.json_path or part.leaf_type not in ("STRUCT", "ARRAY"))
         and part.json_type not in ("STRUCT", "ARRAY", "VARIANT")
@@ -396,6 +437,8 @@ def resolve_schema_path(
         return _resolve_join(schema, path, allow_undeclared, entries)
     if path.startswith(FIRST_PREFIX):
         return _resolve_first_set(schema, path, entries)
+    if path.startswith(BEFORE_PREFIX):
+        return _resolve_before(schema, path, allow_undeclared, entries)
     named = _NAMED_ENTRY.fullmatch(path)
     if named:
         return _resolve_named_entry(schema, path, named["base"], named["name"], entries)

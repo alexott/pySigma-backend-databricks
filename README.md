@@ -124,7 +124,8 @@ Options are passed as `-O key=value`.
 | `prune_unsupported` | `true` | Drop fields that a profile lists as `unsupported` where that only narrows the rule, and fail the rule otherwise. `false` fails every rule that uses one. |
 
 Sigma metadata maps to the rule: `title` becomes the alert summary, `description` the description
-and objective, `level` the severity, `attack.*` tags the MITRE entries, and `falsepositives` the
+and objective (with its line breaks, read from the rule file, because pySigma 2.4 and later removes
+them), `level` the severity, `attack.*` tags the MITRE entries, and `falsepositives` the
 runbook. Sigma `stable` rules get `FIDELITY_INVESTIGATIVE`, and all others `FIDELITY_DEVELOPMENT`.
 The full mapping is in
 [Lakewatch rule output](https://github.com/alexott/pySigma-backend-databricks/blob/main/docs/lakewatch-output.md#rule-metadata).
@@ -167,8 +168,9 @@ The `lakewatch` format converts Sigma correlation rules of these types: `event_c
   signals. When the correlation has `generate: false` (the Sigma default), the base rule gets
   `suppress_until_time: "9999-12-31T23:59:59Z"`: it writes signals and opens no alerts. With
   `generate: true` it also alerts. Every referenced base rule gets
-  `deduplication: DEDUPLICATION_ENABLED` and a `deduplication_time_window` equal to its run window
-  (`schedule` plus `extend_lookback`), so overlapping runs don't write a signal twice.
+  `deduplication: DEDUPLICATION_ENABLED` and `deduplication_time_window: automatic`, so overlapping
+  runs don't write a signal twice. Lakewatch sizes `automatic` to cover the rows that two runs both
+  read; a window of one run (`schedule` plus `extend_lookback`) would be too short.
 * The *correlation rule* reads `` `<catalog>`.`__lakewatch`.`signals` `` for the rules of its base
   rules (one per converted profile). It uses a sliding window: for each signal, window `g` holds
   the signals of the same group in the `timespan` before it (`RANGE BETWEEN INTERVAL <seconds>
@@ -245,7 +247,7 @@ batch:
       FROM main.sec.aws_cloudtrail
       WHERE IN_TIMERANGE(time) AND (lower(errorCode) = 'accessdenied')
 deduplication: DEDUPLICATION_ENABLED
-deduplication_time_window: 1d
+deduplication_time_window: automatic
 suppress_until_time: '9999-12-31T23:59:59Z'
 output:
   context:
@@ -275,7 +277,7 @@ batch:
       GROUP BY `userIdentity_arn`
       HAVING count(*) > 0
 deduplication: DEDUPLICATION_ENABLED
-deduplication_time_window: 2890m
+deduplication_time_window: automatic
 output:
   summary: Access Denied Sweep by {userIdentity_arn}
   default_context: false
