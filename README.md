@@ -124,7 +124,7 @@ Options are passed as `-O key=value`.
 | `prune_unsupported` | `true` | Drop fields that a profile lists as `unsupported` where that only narrows the rule, and fail the rule otherwise. `false` fails every rule that uses one. |
 
 Sigma metadata maps to the rule: `title` becomes the alert summary, `description` the description
-and objective (with its line breaks, read from the rule file, because pySigma 2.4 and later removes
+and objective (with its line breaks, read from the rule file, because pySigma 2.1 and later remove
 them), `level` the severity, `attack.*` tags the MITRE entries, and `falsepositives` the
 runbook. Sigma `stable` rules get `FIDELITY_INVESTIGATIVE`, and all others `FIDELITY_DEVELOPMENT`.
 The full mapping is in

@@ -1,4 +1,4 @@
-"""Line breaks in descriptions: pySigma 2.4 removes them, the backend reads them from the rule file."""
+"""Line breaks in descriptions: pySigma 2.1 and later remove them, the backend reads them from the rule file."""
 
 import warnings
 
