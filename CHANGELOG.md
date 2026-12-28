@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-28
+
 ### Added
 
 - **`before` value transform**: matches the part of a column before the first separator,
